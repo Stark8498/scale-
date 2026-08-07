@@ -1,0 +1,34 @@
+{
+  "asset": "nunito-bold.json",
+  "generatedBy": "tools/build_glyphs.js",
+  "generatedOn": "2026-08-04",
+  "source": {
+    "family": "Nunito",
+    "subfamily": "Bold",
+    "usWeightClass": 700,
+    "unitsPerEm": 1000,
+    "license": "SIL Open Font License 1.1",
+    "licenseFile": "OFL.txt",
+    "file": "tools/fonts/Nunito-Bold.ttf",
+    "sha256": "c4ee3c72ba7b147e5386f71fe18f7c076016c947b8956a7affcd338101f9ddcd",
+    "bytes": 125440,
+    "provenance": "fonts.gstatic.com static Bold instance, resolved via the Google Fonts CSS API with an Android 4 user agent. See tools/fetch_font.ps1 and the header of tools/build_glyphs.js — the naive routes all fail: google/fonts no longer ships a static Bold (404), the variable Nunito[wght].ttf parses as ExtraLight, and an old-IE user agent yields EOT."
+  },
+  "output": {
+    "sha256": "3167e22301e6a8a22de7d92cd977afe492796e37c6635636fad4957d5d2e87e8",
+    "bytes": 50657,
+    "glyphs": 86,
+    "commands": 2584,
+    "commandTypes": { "M": 120, "Q": 1860, "L": 484, "Z": 120, "C": 0 }
+  },
+  "notes": [
+    "commandTypes.C is 0 because TrueType outlines are quadratic-only. The Ruby flattener needs Q; the C branch exists only so an OTF/CFF font could be substituted later.",
+    "Degenerate zero-length segments emitted by opentype.js are stripped at build time (3363 raw commands -> 2584). The runtime tessellator therefore never sees duplicate vertices.",
+    "opentype.js 1.3.4. Built with Node v24.15.0 / npm 11.12.1, but the script uses no version-specific APIs."
+  ],
+  "toolchain": {
+    "opentype.js": "1.3.4",
+    "node": "v24.15.0",
+    "npm": "11.12.1"
+  }
+}

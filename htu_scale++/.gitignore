@@ -1,0 +1,25 @@
+/build/
+/tools/node_modules/
+/tools/package-lock.json
+
+# tools/fonts/Nunito-Bold.ttf IS committed, deliberately.
+#
+# It is the pinned INPUT to the glyph build. `rake glyphs:verify` regenerates the
+# asset and byte-compares it against the committed JSON — an assertion that is
+# meaningless unless the input font is byte-identical too. Pinning it also removes
+# the three-trap manual download (see tools/build_glyphs.js) from setup.
+#
+# Legally clear: the SIL OFL 1.1 permits redistributing the font, and OFL.txt sits
+# beside it. Separately, `rake rbz:verify` fails the build if any .ttf reaches the
+# released archive — that is a different rule, about shipping a subsetted outline
+# derivative rather than the font binary. Repo: yes. Archive: no.
+
+.bundle/
+vendor/bundle/
+Gemfile.lock
+
+.DS_Store
+Thumbs.db
+*~
+*.orig
+*.rej

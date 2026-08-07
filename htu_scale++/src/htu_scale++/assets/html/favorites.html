@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HtuScalePlusPlus — Favorite Dimensions</title>
+<link rel="stylesheet" href="css/ps.css">
+</head>
+<body>
+
+<header>
+  <h1>Favorite Dimensions</h1>
+  <span class="subtitle" id="target">No selection</span>
+  <span class="spacer"></span>
+  <span class="subtitle" id="count"></span>
+</header>
+
+<div class="tabs" role="tablist">
+  <button class="tab" id="tab-saved" role="tab" aria-selected="true" aria-controls="pane-saved">Saved</button>
+  <button class="tab" id="tab-nearby" role="tab" aria-selected="false" aria-controls="pane-nearby">Nearby</button>
+</div>
+
+<main>
+  <section id="pane-saved" role="tabpanel" aria-labelledby="tab-saved">
+    <div class="row head">
+      <span></span><span>Name</span><span>Axis</span><span>Size</span><span></span>
+    </div>
+    <div class="rows" id="saved"></div>
+  </section>
+
+  <section id="pane-nearby" role="tabpanel" aria-labelledby="tab-nearby" hidden>
+    <div class="row head">
+      <span></span><span>From</span><span>Axis</span><span>Size</span><span></span>
+    </div>
+    <div class="rows" id="nearby"></div>
+  </section>
+</main>
+
+<footer>
+  <input type="text" id="new-name" placeholder="Name" size="14">
+  <select id="new-axis">
+    <option value="0">X</option>
+    <option value="1">Y</option>
+    <option value="2">Z</option>
+  </select>
+  <input type="text" id="new-size" class="num" placeholder="900mm" size="9">
+  <button id="add" class="primary">Add</button>
+  <button id="from-selection">From selection</button>
+  <span class="spacer"></span>
+  <button id="import">Import…</button>
+  <button id="export">Export…</button>
+</footer>
+
+<div id="toast"></div>
+
+<script src="js/ps.js"></script>
+<script>
+(function (w) {
+  'use strict';
+  var PS = w.PS;
+  var state = { rows: [], cap: 0, reference: [], target: null };
+
+  function axisName(i) { return ['X', 'Y', 'Z'][i] || '?'; }
+
+  function header() {
+    PS.byId('count').textContent = state.rows.length + ' of ' + state.cap;
+    var t = state.target;
+    PS.byId('target').textContent = t ? (t.name || 'Selection') + ' — ' + t.labels.join(' × ')
+                                      : 'No selection';
+    PS.byId('from-selection').disabled = !t;
+  }
+
+  function rowNode(row, kind) {
+    var node = PS.el('div', 'row');
+    node.appendChild(PS.el('span', 'axis', axisName(row.axis)));
+    node.appendChild(PS.el('span', 'name', kind === 'saved' ? row.name : row.source_name));
+    node.appendChild(PS.el('span', ''));
+    node.appendChild(PS.el('span', 'len', row.label));
+    var actions = PS.el('div', 'actions');
+    actions.appendChild(button('Apply', function () { apply(row, kind); }));
+    if (kind === 'saved') {
+      actions.appendChild(button('Delete', function () { remove(row); }, 'danger'));
+    } else {
+      actions.appendChild(button('Save', function () { save(row); }));
+    }
+    node.appendChild(actions);
+    return node;
+  }
+
+  function button(text, fn, cls) {
+    var b = PS.el('button', cls || '', text);
+    b.addEventListener('click', fn);
+    return b;
+  }
+
+  function render() {
+    header();
+    paint('saved', state.rows, 'saved',
+          'Nothing saved yet. Add a size below, or copy the three from the selection.');
+    paint('nearby', state.reference, 'nearby',
+          'No other groups or components in this context to measure.');
+  }
+
+  function paint(id, rows, kind, emptyText) {
+    var host = PS.byId(id);
+    PS.clear(host);
+    if (!rows.length) {
+      host.appendChild(PS.el('div', 'empty', emptyText));
+      return;
+    }
+    for (var i = 0; i < rows.length; i++) { host.appendChild(rowNode(rows[i], kind)); }
+  }
+
+  /* ------------------------------------------------------------- actions */
+
+  function absorb(reply) {
+    if (reply.rows) { state.rows = reply.rows; }
+    if (reply.cap) { state.cap = reply.cap; }
+    render();
+    return reply;
+  }
+
+  function apply(row, kind) {
+    var call = kind === 'saved'
+      ? PS.call('ps_favorites_apply', { id: row.id })
+      : PS.call('ps_apply_length', { axis: row.axis, value: String(row.inches) });
+    call.then(function (r) {
+      if (r.reason) { PS.toast(r.reason, 'warn'); } else { PS.toast('Applied ' + row.label); }
+    }).catch(PS.fail);
+  }
+
+  function remove(row) {
+    PS.call('ps_favorites_delete', { ids: [row.id] }).then(absorb).catch(PS.fail);
+  }
+
+  function save(row) {
+    PS.call('ps_favorites_upsert', {
+      id: null, name: row.source_name || 'Nearby', axis: row.axis, value: String(row.inches)
+    }).then(function (r) {
+      if (r.error) { PS.toast(r.error, 'warn'); return; }
+      absorb(r);
+      PS.toast('Saved ' + row.label);
+    }).catch(PS.fail);
+  }
+
+  function add() {
+    var size = PS.byId('new-size');
+    PS.call('ps_favorites_upsert', {
+      id: null,
+      name: PS.byId('new-name').value,
+      axis: Number(PS.byId('new-axis').value),
+      value: size.value
+    }).then(function (r) {
+      if (r.error) {
+        size.className = 'num bad';
+        PS.toast(r.error === 'table_full' ? 'The list is full.' : 'That is not a length.', 'warn');
+        return;
+      }
+      size.className = 'num';
+      size.value = '';
+      PS.byId('new-name').value = '';
+      absorb(r);
+    }).catch(PS.fail);
+  }
+
+  /* ---------------------------------------------------------------- wiring */
+
+  function tab(which) {
+    var saved = which === 'saved';
+    PS.byId('tab-saved').setAttribute('aria-selected', String(saved));
+    PS.byId('tab-nearby').setAttribute('aria-selected', String(!saved));
+    PS.byId('pane-saved').hidden = !saved;
+    PS.byId('pane-nearby').hidden = saved;
+    if (!saved) { refreshNearby(); }
+  }
+
+  function refreshNearby() {
+    PS.call('ps_reference_list', {}).then(function (r) {
+      state.reference = r.rows || [];
+      render();
+    }).catch(PS.fail);
+  }
+
+  PS.byId('add').addEventListener('click', add);
+  PS.byId('new-size').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { add(); }
+  });
+  PS.byId('from-selection').addEventListener('click', function () {
+    PS.call('ps_favorites_add_from_selection', {}).then(function (r) {
+      absorb(r);
+      PS.toast(r.added ? 'Added ' + r.added : 'Nothing to add', r.added ? null : 'warn');
+    }).catch(PS.fail);
+  });
+  PS.byId('import').addEventListener('click', function () {
+    PS.call('ps_favorites_import_csv', {}).then(function (r) {
+      if (r.cancelled) { return; }
+      absorb(r);
+      PS.toast('Imported ' + r.added + (r.skipped && r.skipped.length
+        ? ', skipped ' + r.skipped.length : ''));
+    }).catch(PS.fail);
+  });
+  PS.byId('export').addEventListener('click', function () {
+    PS.call('ps_favorites_export_csv', {}).then(function (r) {
+      if (!r.cancelled) { PS.toast('Exported'); }
+    }).catch(PS.fail);
+  });
+  PS.byId('tab-saved').addEventListener('click', function () { tab('saved'); });
+  PS.byId('tab-nearby').addEventListener('click', function () { tab('nearby'); });
+
+  PS.on('target', function (payload) { state.target = payload; render(); });
+  PS.on('favorites', absorb);
+  PS.on('reference', function (payload) {
+    state.reference = payload.rows || [];
+    render();
+  });
+
+  w.addEventListener('DOMContentLoaded', function () {
+    PS.call('ps_ready', {}).then(function (r) {
+      var s = r.state || {};
+      state.target = s.target || null;
+      if (s.favorites) { state.rows = s.favorites.rows || []; state.cap = s.favorites.cap || 0; }
+      if (s.reference) { state.reference = s.reference.rows || []; }
+      render();
+    }).catch(function () { render(); });
+  });
+}(window));
+</script>
+</body>
+</html>

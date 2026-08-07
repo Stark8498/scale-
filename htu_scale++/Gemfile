@@ -1,0 +1,24 @@
+# frozen_string_literal: true
+
+# Development-time only. Nothing here is bundled into the .rbz — SketchUp cannot
+# install gems, so any runtime dependency must be vendored into
+# src/htu_scale++/vendor/ as plain source instead.
+
+source 'https://rubygems.org'
+
+gem 'rake', '~> 13.0'
+gem 'rubyzip', '~> 2.3'          # build_rbz task
+
+group :development do
+  # Floor is 1.72, not 1.60: `.rubocop.yml` uses the `plugins:` key, which only
+  # exists from RuboCop 1.72 (the Plugin API release). On anything older the key is
+  # silently ignored, the SketchUp cops never load, and `rake lint` passes while
+  # checking nothing — the worst possible failure mode for the gate that decides
+  # Extension Warehouse acceptance. rubocop-sketchup 2.0 needs that same API.
+  gem 'rubocop', '~> 1.72'
+  gem 'rubocop-sketchup', '~> 2.0'
+  gem 'sketchup-api-stubs' # IDE autocomplete for the SketchUp API
+
+  # Tier 1 runs on plain MRI with no SketchUp present.
+  gem 'minitest', '~> 5.20'
+end

@@ -1,0 +1,730 @@
+# frozen_string_literal: true
+
+require 'English' # $CHILD_STATUS
+require 'fileutils'
+require 'rake/clean'
+
+PLUGIN_ID = 'htu_scale++'
+SRC_DIR   = File.join(__dir__, 'src')
+BUILD_DIR = File.join(__dir__, 'build')
+
+CLEAN.include(BUILD_DIR)
+
+# Files that must never reach a released .rbz.
+EXCLUDE_PATTERNS = [
+  '**/.DS_Store',
+  '**/Thumbs.db',
+  '**/*.orig',
+  '**/*.rej',
+  '**/*~'
+].freeze
+
+def plugin_version
+  root = File.read(File.join(SRC_DIR, "#{PLUGIN_ID}.rb"))
+  root[/PLUGIN_VERSION\s*=\s*'([^']+)'/, 1] or
+    raise 'Could not read PLUGIN_VERSION from the root loader'
+end
+
+def source_files
+  entries = Dir.glob(File.join(SRC_DIR, '**', '*'), File::FNM_DOTMATCH)
+               .reject { |p| File.directory?(p) }
+               .reject { |p| File.basename(p).start_with?('.') && File.basename(p) != '.keep' }
+  EXCLUDE_PATTERNS.each do |pattern|
+    entries -= Dir.glob(File.join(SRC_DIR, pattern), File::FNM_DOTMATCH)
+  end
+  entries
+end
+
+desc 'List everything that would go into the .rbz'
+task :manifest do
+  files = source_files
+  puts "#{files.size} files:"
+  files.sort.each { |f| puts "  #{f.sub("#{SRC_DIR}/", '')}" }
+end
+
+# Every file the generator would produce must be on disk.
+#
+# The generator is the authority on WHICH icons exist; that its list matches
+# Interact::Actions is asserted in Tier 1, where both can simply be read rather
+# than scraped out of source with a regex.
+def icon_errors
+  require File.join(__dir__, 'tools', 'build_icons')
+  dir = File.join(SRC_DIR, PLUGIN_ID, 'assets', 'icons')
+  BuildIcons.build_all.keys.reject { |name| File.file?(File.join(dir, name)) }
+            .map { |name| "missing icon assets/icons/#{name} — run `rake icons`" }
+rescue LoadError, StandardError => e
+  ["could not check icons: #{e.class}: #{e.message}"]
+end
+
+desc 'Sanity-check the source tree before packaging'
+task :verify do
+  errors = []
+
+  root = File.join(SRC_DIR, "#{PLUGIN_ID}.rb")
+  errors << "missing root loader #{root}" unless File.exist?(root)
+  errors << "missing support folder src/#{PLUGIN_ID}/" unless
+    File.directory?(File.join(SRC_DIR, PLUGIN_ID))
+
+  glyphs = Dir.glob(File.join(SRC_DIR, PLUGIN_ID, 'assets', 'glyphs', '*.json'))
+  if glyphs.empty?
+    errors << 'no glyph asset — run `cd tools && npm install && node build_glyphs.js`'
+  end
+
+  # ICONS. UI::Command wants four files per button and a missing one is a blank
+  # square in the toolbar — visible to every user, invisible in every test that
+  # does not look on disk. Checked HERE rather than only in rbz:verify because
+  # rbz needs rubyzip and verify needs nothing.
+  errors.concat(icon_errors)
+
+  # Line-level gates. Each pairs a pattern with why it must never ship.
+  #
+  # ENDLESS_DEF is the important one. SU2023 runs Ruby 2.7, where `def foo = expr`
+  # is a SyntaxError — a PARSE failure, not a lint offence. RuboCop's
+  # TargetRubyVersion cannot save you because RuboCop never gets to run: the file
+  # fails to load. It has to be caught by grep and by `ruby -c` under a 2.7 parser
+  # in CI, not by the linter.
+  # Two patterns for the endless def, not one. The single obvious pattern —
+  #   /def\s+[\w=]+\s*(\(...\))?\s*=/
+  # — also matches `def data_dir=(path)`, an ordinary setter, and
+  # `def f(a = 1)`, an ordinary default argument. An endless def is
+  # distinguishable by whitespace before the `=` after a bare name, or a
+  # closing paren immediately before it; a setter never has either.
+  line_gates = [
+    [/^\s*def\s+[\w.]+[\w?!]*\s+=\s*[^=]/,
+     'endless `def` is a SyntaxError on Ruby 2.7 (SU2023)'],
+    [/^\s*def\s+[\w.]+[\w?!]*\([^)]*\)\s*=\s*[^=]/,
+     'endless `def` is a SyntaxError on Ruby 2.7 (SU2023)'],
+    [/^\s*(puts|p)\s/,
+     'debug output — Extension Warehouse rejects it'],
+    [/(?<![:\w])\$[a-zA-Z_]\w*/,
+     'global variable — Extension Warehouse rejects it'],
+    [/^\s*require_relative\b/,
+     'require_relative cannot load the .rbe the Warehouse produces'],
+    # `definition.bounds` is the CORRECT call — it is in the definition's own local
+    # frame, which is what an oriented box needs. `model.bounds` is fine too.
+    # Any other `.bounds` receiver is almost certainly an instance, and
+    # `instance.bounds` is axis-aligned to the PARENT frame, so it silently
+    # over-reports for any rotated object.
+    [/(?<!definition)(?<!model)\.bounds\b/,
+     'instance.bounds is parent-axis-aligned; use definition.bounds + an oriented box']
+  ].freeze
+
+  # render/ must not touch these: GL_POINTS had a documented SU2024 bug where
+  # draw2d drew it in model space, and 3D view.draw has a reported bug where it
+  # ignores drawing_color. Everything visual goes through draw2d.
+  render_gates = [
+    [/\bGL_POINTS\b/, 'GL_POINTS had a SU2024 draw2d/model-space bug'],
+    [/\bdraw_points\b/, 'draw_points is unreliable across versions'],
+    [/\bview\.draw\(/, '3D view.draw may ignore drawing_color; use draw2d']
+  ].freeze
+
+  Dir.glob(File.join(SRC_DIR, '**', '*.rb')).each do |file|
+    relative = file.sub("#{SRC_DIR}/", '')
+    vendored = relative.include?('/vendor/')
+    in_render = relative.include?('/render/')
+
+    File.readlines(file).each_with_index do |line, index|
+      next if line.lstrip.start_with?('#')
+
+      where = "#{relative}:#{index + 1}"
+
+      line_gates.each do |pattern, why|
+        # Vendored upstream code is exempt from our house rules EXCEPT the
+        # require_relative one, which is a hard packaging constraint.
+        next if vendored && !why.start_with?('require_relative')
+
+        errors << "#{where} #{why}" if line =~ pattern
+      end
+
+      if in_render
+        render_gates.each { |pattern, why| errors << "#{where} #{why}" if line =~ pattern }
+      end
+
+      # Anything touching a pick API must route its coordinates through Px, or it
+      # silently mis-picks by up to 2x on a HiDPI display under SU2023/2024.
+      if line =~ /\b(pickray|pick_helper|do_pick|InputPoint)\b/ && line !~ /Px\./
+        errors << "#{where} pick API without a Px conversion"
+      end
+    end
+  end
+
+  # THE ES2017 CEILING (PLAN §6.2).
+  #
+  # SU2023 ships a CEF several Chromium releases behind current and there is no
+  # reliable way to ask it what it supports. A syntax error in a dialog script
+  # is not a degraded page — it is a blank white window, with no console anyone
+  # will open and no Ruby-side error to log. So the modern constructs that would
+  # cause one are grepped for, and no version branch is permitted anywhere.
+  js_gates = [
+    [/\?\./, 'optional chaining is not in the ES2017 ceiling'],
+    [/\?\?/, 'nullish coalescing is not in the ES2017 ceiling'],
+    [/\.at\(/, 'Array#at is not in the ES2017 ceiling'],
+    [/structuredClone/, 'structuredClone is not in the ES2017 ceiling'],
+    [/\.flatMap\(/, 'Array#flatMap is not in the ES2017 ceiling'],
+    [/^\s*await\s/, 'top-level await is not in the ES2017 ceiling'],
+    [/Chromium|cefVersion/, 'never branch on the CEF version - feature-detect']
+  ].freeze
+  css_gates = [
+    [/:has\(/, ':has() is not in the CSS ceiling'],
+    [/@container/, 'container queries are not in the CSS ceiling'],
+    [/subgrid/, 'subgrid is not in the CSS ceiling']
+  ].freeze
+
+  html_dir = File.join(SRC_DIR, PLUGIN_ID, 'assets', 'html')
+  Dir.glob(File.join(html_dir, '**', '*.{js,html,css}')).each do |file|
+    relative = file.sub("#{SRC_DIR}/", '')
+    gates = file.end_with?('.css') ? css_gates : js_gates
+    File.readlines(file).each_with_index do |line, index|
+      stripped = line.lstrip
+      next if stripped.start_with?('//', '*', '/*')
+
+      gates.each do |pattern, why|
+        errors << "#{relative}:#{index + 1} #{why}" if line =~ pattern
+      end
+    end
+  end
+
+  # A page that references a stylesheet or a script we do not ship is a blank
+  # dialog on the user's machine and a green build on ours.
+  Dir.glob(File.join(html_dir, '*.html')).each do |file|
+    File.read(file).scan(/(?:src|href)="([^"]+)"/).flatten.each do |ref|
+      next if ref.start_with?('http', 'data:', '#')
+
+      errors << "#{File.basename(file)} references missing #{ref}" unless
+        File.file?(File.join(html_dir, ref))
+    end
+  end
+
+  # THE STORE LISTING (D71).
+  #
+  # `extension.description` in the root loader is not a comment — it is the text
+  # on the Extension Warehouse page, and it is the one string in the project that
+  # no test loads, because Tier 1 deliberately never runs the root loader. It
+  # described the cursor-following pet toolbar for three milestones after D43
+  # deleted it. Nothing caught that, because nothing was looking.
+  #
+  # A gate cannot check that prose is true. It CAN check that prose does not
+  # repeat a claim we have already retired, so deleting a feature means retiring
+  # its sentence here too.
+  retired_claims = [
+    ['follows the cursor', 'the pet toolbar was removed in D43'],
+    ['pet toolbar', 'the pet toolbar was removed in D43'],
+    ['multi-select', 'v1 is single-target (O1 is still open)'],
+    ['multiple objects', 'v1 is single-target (O1 is still open)']
+  ].freeze
+
+  loader = File.join(SRC_DIR, "#{PLUGIN_ID}.rb")
+  listing = File.read(loader)[/extension\.description\s*=\s*(.+?)\n\n/m].to_s
+  retired_claims.each do |claim, why|
+    errors << "#{PLUGIN_ID}.rb store listing still claims '#{claim}' — #{why}" if
+      listing.downcase.include?(claim)
+  end
+
+  # THE THIRD-PARTY INVENTORY.
+  #
+  # Same idiom as icons:verify and glyphs:verify: regenerate, compare, fail on a
+  # difference. A licence notice is the one document where being out of date is
+  # not untidiness — it is a false statement about what we are distributing and
+  # under what terms, made to every person who installs the extension.
+  #
+  # Guarded, because this runs before the tasks that define the helpers when
+  # `verify` is invoked standalone in a tree with no NOTICE.md yet.
+  begin
+    if File.file?(File.join(__dir__, 'NOTICE.md'))
+      errors << 'NOTICE.md third-party inventory is stale — run `rake notice`' unless
+        File.read(File.join(__dir__, 'NOTICE.md')) == notice_rendered
+    else
+      errors << 'NOTICE.md is missing — the Warehouse listing needs it'
+    end
+  rescue StandardError => e
+    errors << "NOTICE.md could not be checked: #{e.class}: #{e.message}"
+  end
+
+  # A local `ruby -c` catches gross syntax errors. It runs under whatever Ruby is
+  # installed here, so it does NOT prove 2.7 compatibility — CI has a dedicated
+  # 2.7 syntax leg for that. The grep gate above is what guards 2.7 locally.
+  if RUBY_VERSION.split('.').first(2).join('.') != '2.7'
+    warn "verify: note — local ruby is #{RUBY_VERSION}; 2.7 syntax proof is CI's job"
+  end
+  Dir.glob(File.join(SRC_DIR, '**', '*.rb')).each do |file|
+    out = `ruby -c "#{file}" 2>&1`
+    errors << "#{file.sub("#{SRC_DIR}/", '')} syntax: #{out.strip}" unless $CHILD_STATUS.success?
+  rescue StandardError => e
+    warn "verify: could not run ruby -c (#{e.class}) — skipping syntax leg"
+    break
+  end
+
+  if errors.empty?
+    warn "verify: OK (version #{plugin_version})"
+  else
+    errors.each { |e| warn "verify: #{e}" }
+    abort "verify: #{errors.size} problem(s)"
+  end
+end
+
+GLYPH_DIR  = File.join(SRC_DIR, PLUGIN_ID, 'assets', 'glyphs')
+GLYPH_JSON = File.join(GLYPH_DIR, 'nunito-bold.json')
+GLYPH_META = File.join(GLYPH_DIR, 'nunito-bold.meta.json')
+FONT_TTF   = File.join(__dir__, 'tools', 'fonts', 'Nunito-Bold.ttf')
+
+def glyph_meta
+  require 'json'
+  JSON.parse(File.read(GLYPH_META))
+end
+
+def sha256_of(path)
+  require 'digest'
+  Digest::SHA256.file(path).hexdigest
+end
+
+desc 'Regenerate the glyph asset from the pinned Nunito TTF'
+task :glyphs do
+  Dir.chdir(File.join(__dir__, 'tools')) do
+    sh 'npm install --silent'
+    sh 'node build_glyphs.js'
+  end
+end
+
+desc 'Check the pinned TTF is byte-identical to the one the asset was built from'
+task 'font:verify' do
+  unless File.exist?(FONT_TTF)
+    abort 'font:verify: tools/fonts/Nunito-Bold.ttf is missing — run tools/fetch_font.ps1 (or .sh)'
+  end
+
+  want = glyph_meta.dig('source', 'sha256')
+  got = sha256_of(FONT_TTF)
+  if want == got
+    warn "font:verify: OK (#{got[0, 12]}…)"
+  else
+    warn "font:verify: expected #{want}"
+    warn "font:verify: actual   #{got}"
+    abort 'font:verify: the pinned font has changed — see tools/fetch_font.sh for what to do'
+  end
+end
+
+desc 'Prove the committed glyph JSON really is what the pinned TTF produces'
+task 'glyphs:verify' => 'font:verify' do
+  require 'tmpdir'
+
+  abort 'glyphs:verify: no committed asset to compare against' unless File.exist?(GLYPH_JSON)
+
+  Dir.mktmpdir('htu_glyphs') do |tmp|
+    out = File.join(tmp, 'regenerated.json')
+    Dir.chdir(File.join(__dir__, 'tools')) do
+      # GLYPH_OUT keeps the regeneration away from the committed file, so a
+      # mismatch is reported rather than silently overwriting the evidence.
+      ENV['GLYPH_OUT'] = out
+      begin
+        sh 'node build_glyphs.js'
+      ensure
+        ENV.delete('GLYPH_OUT')
+      end
+    end
+
+    committed = sha256_of(GLYPH_JSON)
+    fresh = sha256_of(out)
+
+    if committed == fresh
+      warn "glyphs:verify: OK — committed asset matches a fresh build (#{fresh[0, 12]}…)"
+    else
+      warn "glyphs:verify: committed   #{committed} (#{File.size(GLYPH_JSON)} bytes)"
+      warn "glyphs:verify: regenerated #{fresh} (#{File.size(out)} bytes)"
+      abort 'glyphs:verify: the committed asset is NOT reproducible from the pinned font'
+    end
+  end
+end
+
+ICON_DIR = File.join(SRC_DIR, PLUGIN_ID, 'assets', 'icons')
+
+desc 'Regenerate the toolbar artwork from tools/build_icons.rb'
+task :icons do
+  require File.join(__dir__, 'tools', 'build_icons')
+  files = BuildIcons.write(ICON_DIR)
+  kinds = files.keys.map { |f| f[/\.(\w+)\z/, 1] }.tally.sort.map { |k, v| "#{v} #{k}" }
+  warn "icons: wrote #{files.size} files to assets/icons/ (#{kinds.join(', ')})"
+end
+
+desc 'Prove the committed icons really are what tools/build_icons.rb produces'
+task 'icons:verify' do
+  require 'digest'
+  require File.join(__dir__, 'tools', 'build_icons')
+
+  drift = []
+  BuildIcons.build_all.each do |name, bytes|
+    path = File.join(ICON_DIR, name)
+    unless File.exist?(path)
+      drift << "#{name}: missing"
+      next
+    end
+    committed = Digest::SHA256.hexdigest(File.binread(path))
+    fresh = Digest::SHA256.hexdigest(bytes)
+    drift << "#{name}: committed #{committed[0, 12]} != fresh #{fresh[0, 12]}" if committed != fresh
+  end
+
+  # A file in the directory that the generator does not produce is either a
+  # leftover from a renamed action or hand-editing — and hand-editing artwork
+  # that is regenerated on the next `rake icons` loses the work silently.
+  on_disk = Dir.glob(File.join(ICON_DIR, '*')).map { |p| File.basename(p) }
+  stray = on_disk - BuildIcons.build_all.keys
+  drift.concat(stray.map { |name| "#{name}: not produced by the generator" })
+
+  abort "icons:verify:\n  #{drift.join("\n  ")}" unless drift.empty?
+
+  warn "icons:verify: OK — #{BuildIcons.build_all.size} files match a fresh build"
+end
+
+desc 'Tier 1 — the whole unit suite on plain MRI, no SketchUp needed'
+task :test do
+  files = Dir.glob(File.join(__dir__, 'test', 'unit', 'tc_*.rb')).sort
+  abort 'test: no suites in test/unit/' if files.empty?
+
+  # One process for the lot: the suites share the su_stub harness and each
+  # resets the process-wide state in setup, so a per-file fork would buy
+  # nothing but ten interpreter startups.
+  requires = files.map { |f| "-r#{f.sub(/\.rb\z/, '')}" }.join(' ')
+  sh "ruby -I#{File.join(__dir__, 'test')} #{requires} -e \"\" "
+end
+
+desc 'Regenerate docs/settings.md from the schema'
+task 'docs:settings' do
+  root = File.join(__dir__, 'test', 'support', 'su_stub.rb')
+  abort 'docs:settings: the Tier 1 harness is missing' unless File.exist?(root)
+
+  # Borrow the Tier 1 harness rather than duplicating a second SketchUp shim
+  # here: the schema is the single source, and a second loader is a second
+  # thing to keep in step.
+  ENV['HTU_HARNESS_ONLY'] = '1'
+  require root
+  settings = HtuScalePlusPlus::Settings
+  rows = settings.defs.map do |name, d|
+    values = d.values ? d.values.map { |v| "`#{v}`" }.join(', ') : ''
+    bounds = [d.min && "min #{d.min}", d.max && "max #{d.max}"].compact.join(', ')
+    "| `#{name}` | #{d.type} | `#{d.default.inspect}` | #{values} | #{bounds} |"
+  end
+
+  out = <<~MARKDOWN
+    # Settings
+
+    Generated by `rake docs:settings` from `src/#{PLUGIN_ID}/settings_schema.rb`.
+    Do not edit by hand — `tc_settings_audit.rb` fails if this file drifts.
+
+    Stored per user under the `#{settings::SECTION}` section
+    (Windows registry / macOS plist), schema version #{settings::SCHEMA_VERSION}.
+    Only String, Boolean, Float and Integer are ever written: a Symbol does not
+    survive the round trip, and a Length's `to_s` is locale-dependent.
+
+    Every render tuning number lives in `Metrics` instead, and the audit test
+    fails if a name appears in both.
+
+    | Key | Type | Default | Values | Bounds |
+    |---|---|---|---|---|
+    #{rows.join("\n")}
+  MARKDOWN
+
+  target = File.join(__dir__, 'docs', 'settings.md')
+  File.write(target, out)
+  warn "docs:settings: wrote #{settings.defs.size} keys to docs/settings.md"
+end
+
+desc 'Package build/htu_scale++-<version>.rbz'
+task rbz: :verify do
+  require 'zip' # rubyzip
+
+  FileUtils.mkdir_p(BUILD_DIR)
+  target = File.join(BUILD_DIR, "#{PLUGIN_ID}-#{plugin_version}.rbz")
+  FileUtils.rm_f(target)
+
+  # An .rbz is a plain zip whose ROOT contains exactly the loader .rb and the
+  # like-named support folder. Nesting either one level deeper makes SketchUp
+  # reject the archive.
+  Zip::File.open(target, Zip::File::CREATE) do |zip|
+    source_files.sort.each do |file|
+      zip.add(file.sub("#{SRC_DIR}/", ''), file)
+    end
+  end
+
+  warn "rbz: #{target} (#{(File.size(target) / 1024.0).round(1)} KB)"
+end
+
+desc 'Regenerate SHA256SUMS.txt for a machine-to-machine transfer'
+task 'transfer:sums' do
+  require 'digest'
+
+  out = File.join(__dir__, 'SHA256SUMS.txt')
+  parent = File.dirname(__dir__)
+
+  # Everything in this project except regenerable output, plus the three documents
+  # we authored in the sibling reference folder. SHA256SUMS.txt itself is excluded —
+  # a file cannot contain its own hash.
+  files = Dir.glob(File.join(__dir__, '**', '*'), File::FNM_DOTMATCH)
+              .reject { |p| File.directory?(p) }
+              .reject { |p| p.include?('/node_modules/') || p.include?('/build/') }
+              .reject { |p| File.basename(p) == 'SHA256SUMS.txt' }
+              .reject { |p| File.basename(p).start_with?('.git') }
+
+  %w[HANDOFF.md UI-UX-SPEC.md api_probe.rb].each do |name|
+    sibling = File.join(parent, 'curic_scale++', name)
+    files << sibling if File.exist?(sibling)
+  end
+
+  lines = files.sort.map do |path|
+    # Paths are written relative to THIS project's root, so the sibling files appear
+    # as ../curic_scale++/... — which is exactly how they must be laid out anyway.
+    relative = if path.start_with?("#{__dir__}/")
+                 path.sub("#{__dir__}/", '')
+               else
+                 "../#{path.sub("#{parent}/", '')}"
+               end
+    "#{Digest::SHA256.file(path).hexdigest}  #{relative}"
+  end
+
+  File.write(out, "#{lines.join("\n")}\n")
+  warn "transfer:sums: wrote #{lines.size} entries to SHA256SUMS.txt"
+end
+
+desc 'Inspect a built .rbz for the traps that only show up after install'
+task 'rbz:verify' do
+  require 'zip'
+
+  target = Dir.glob(File.join(BUILD_DIR, "#{PLUGIN_ID}-*.rbz")).max_by { |f| File.mtime(f) }
+  abort 'rbz:verify: no archive in build/ — run `rake rbz` first' unless target
+
+  errors = []
+  names = Zip::File.open(target) { |zip| zip.map(&:name) }
+
+  # SketchUp requires the archive ROOT to hold exactly the loader and its
+  # like-named folder. One extra level of nesting and the install silently
+  # produces an extension that never loads.
+  roots = names.map { |n| n.split('/').first }.uniq.sort
+  unless roots == [PLUGIN_ID, "#{PLUGIN_ID}.rb"].sort
+    errors << "archive roots are #{roots.inspect}, expected #{[PLUGIN_ID, "#{PLUGIN_ID}.rb"].sort.inspect}"
+  end
+
+  # ZIP entry names are always '/'-separated. A backslash here installs a folder
+  # literally named "htu_scale++\render" on macOS. This only ever reproduces when
+  # the archive is BUILT on Windows, which is why CI builds it there.
+  backslashed = names.grep(/\\/)
+  errors << "#{backslashed.size} entry name(s) contain a backslash: #{backslashed.first(3).inspect}" if
+    backslashed.any?
+
+  errors << 'test files are in the archive' if names.any? { |n| n.include?('/test/') }
+
+  # Legal guard, not hygiene. The OFL permits shipping a subsetted OUTLINE
+  # DERIVATIVE; shipping the .ttf itself is embedding the font. Keep them apart.
+  ttf = names.grep(/\.(ttf|otf)$/i)
+  errors << "font binary in the archive: #{ttf.inspect}" if ttf.any?
+
+  errors << 'no glyph asset in the archive' unless names.any? { |n| n =~ %r{assets/glyphs/.*\.json$} }
+  errors << 'no OFL.txt beside the glyph asset' unless names.any? { |n| n.end_with?('glyphs/OFL.txt') }
+
+  # Every command's four files. A missing icon is a blank square in the
+  # toolbar: visible to every user, invisible to every test that does not open
+  # the archive.
+  require File.join(__dir__, 'tools', 'build_icons')
+  packed = names.select { |n| n.include?('assets/icons/') }.map { |n| File.basename(n) }
+  absent = BuildIcons.build_all.keys - packed
+  errors << "icons missing from the archive: #{absent.first(4).inspect}" if absent.any?
+
+  # A dialog page whose stylesheet or script did not make it into the archive is
+  # a blank white window on the user's machine — with no Ruby-side error, and no
+  # console anyone will open. Checked here because the manifest is a glob and a
+  # glob is exactly the kind of thing that quietly stops matching.
+  %w[assets/html/favorites.html assets/html/settings.html
+     assets/html/css/ps.css assets/html/js/ps.js].each do |wanted|
+    errors << "missing from the archive: #{wanted}" unless names.any? { |n| n.end_with?(wanted) }
+  end
+
+  if errors.empty?
+    warn "rbz:verify: OK — #{File.basename(target)}, #{names.size} entries"
+  else
+    errors.each { |e| warn "rbz:verify: #{e}" }
+    abort "rbz:verify: #{errors.size} problem(s)"
+  end
+end
+
+desc 'RuboCop — blocking gate: the cops that decide Warehouse acceptance'
+task :lint do
+  # Two invocations on purpose. The SketchUp requirement/deprecation/bug cops are
+  # the acceptance gate and block at `convention`; style and metrics are advisory
+  # and only block on real errors.
+  sh 'bundle exec rubocop --only ' \
+     'SketchupRequirements,SketchupDeprecations,SketchupBugs --fail-level convention'
+  sh 'bundle exec rubocop --except ' \
+     'SketchupRequirements,SketchupDeprecations,SketchupBugs --fail-level error'
+end
+
+# ---------------------------------------------------------------- NOTICE.md
+#
+# The third-party inventory is generated, for the same reason the icons and the
+# glyph asset are: a licence notice maintained by hand drifts, and it drifts in
+# the direction of claiming compliance we no longer have. Whoever adds a
+# dependency is exactly the person who will not remember to edit this file.
+#
+# Only the block between the markers is generated. Everything else in NOTICE.md
+# is prose that has to be written by a person.
+NOTICE_MD = File.join(__dir__, 'NOTICE.md')
+NOTICE_BEGIN = '<!-- BEGIN GENERATED — edit tools, not this block; run `rake notice` -->'
+NOTICE_END = '<!-- END GENERATED -->'
+
+def notice_rows_shipped
+  meta = glyph_meta
+  source = meta['source'] || {}
+  rows = [
+    ['`assets/glyphs/nunito-bold.json`',
+     "Nunito #{source['subfamily'] || 'Bold'} outline data, #{meta.dig('output', 'glyphs')} glyphs",
+     source['license'] || 'SIL Open Font License 1.1',
+     "Copyright 2014 The Nunito Project Authors\n" \
+     "derived from `#{source['file']}` (sha256 `#{source['sha256'].to_s[0, 16]}…`)"]
+  ]
+
+  # Derived from the filesystem, never asserted. The whole point of a generated
+  # notice is that it cannot claim to ship a licence file that is not there —
+  # which is the single worst thing this document could get wrong.
+  if File.file?(File.join(GLYPH_DIR, 'OFL.txt'))
+    rows << ['`assets/glyphs/OFL.txt`', 'the licence text, shipped with the derivative',
+             'SIL Open Font License 1.1', '—']
+  end
+  rows
+end
+
+def notice_rows_build_time
+  rows = []
+
+  package = File.join(__dir__, 'tools', 'package.json')
+  if File.file?(package)
+    require 'json'
+    (JSON.parse(File.read(package))['dependencies'] || {}).each do |name, constraint|
+      licence = File.join(__dir__, 'tools', 'node_modules', name, 'LICENSE')
+      kind = File.file?(licence) ? File.read(licence)[/\b(MIT|Apache|BSD|ISC)\b/, 1] : nil
+      rows << ["`#{name}` #{constraint}", 'builds the glyph asset from the TTF',
+               kind ? "#{kind} (see `tools/node_modules/#{name}/LICENSE`)" : 'see its own LICENSE']
+    end
+  end
+
+  File.readlines(File.join(__dir__, 'Gemfile')).each do |line|
+    match = line.match(/^\s*gem\s+'([^']+)'(?:\s*,\s*'([^']+)')?/)
+    next if match.nil?
+
+    rows << ["`#{match[1]}` #{match[2]}".strip, 'development / build only', 'see the gem']
+  end
+
+  ttf = File.join(__dir__, 'tools', 'fonts', 'Nunito-Bold.ttf')
+  if File.file?(ttf)
+    rows << ['`tools/fonts/Nunito-Bold.ttf`',
+             '**NOT SHIPPED** — the source the glyph asset is built from; ' \
+             '`rake rbz:verify` fails if a .ttf reaches the archive',
+             'SIL Open Font License 1.1']
+  end
+
+  rows
+end
+
+def notice_block
+  out = []
+  out << '### Shipped inside the `.rbz`'
+  out << ''
+  out << '| File | What it is | Licence | Attribution |'
+  out << '|---|---|---|---|'
+  notice_rows_shipped.each { |r| out << "| #{r.map { |c| c.to_s.gsub("\n", '<br>') }.join(' | ')} |" }
+  out << ''
+  out << '### Build-time only — no obligation reaches the installed extension'
+  out << ''
+  out << '| Component | Role | Licence |'
+  out << '|---|---|---|'
+  notice_rows_build_time.each { |r| out << "| #{r.join(' | ')} |" }
+  out.join("\n")
+end
+
+def notice_rendered
+  body = File.read(NOTICE_MD)
+  head, rest = body.split(NOTICE_BEGIN, 2)
+  raise "NOTICE.md is missing its BEGIN marker" if rest.nil?
+
+  tail = rest.split(NOTICE_END, 2)[1]
+  raise "NOTICE.md is missing its END marker" if tail.nil?
+
+  "#{head}#{NOTICE_BEGIN}\n\n#{notice_block}\n\n#{NOTICE_END}#{tail}"
+end
+
+desc 'Regenerate the third-party inventory inside NOTICE.md'
+task :notice do
+  File.write(NOTICE_MD, notice_rendered)
+  warn 'notice: NOTICE.md inventory regenerated'
+end
+
+# ------------------------------------------------------------- dev:install
+#
+# The .rbz round trip is 30 seconds and a SketchUp restart. This writes the
+# one-line loader SketchUp's Plugins folder needs to point at the working tree
+# instead, so an edit is a reload rather than a rebuild.
+#
+# It deliberately writes a LOADER rather than copying or symlinking: a copy goes
+# stale silently, and a symlink needs administrator rights on Windows.
+def plugins_dirs
+  if RUBY_PLATFORM =~ /darwin/
+    Dir.glob(File.expand_path('~/Library/Application Support/SketchUp */SketchUp/Plugins'))
+  else
+    Dir.glob(File.join(ENV.fetch('APPDATA', ''), 'SketchUp', 'SketchUp *', 'SketchUp', 'Plugins'))
+  end.select { |d| File.directory?(d) }.sort
+end
+
+desc 'Point an installed SketchUp at this working tree (no .rbz round trip)'
+task 'dev:install' do
+  dirs = plugins_dirs
+  # An explicit PLUGINS_DIR wins over discovery, and is checked FIRST: a
+  # portable install, a non-default profile or a CI sandbox all have a real
+  # Plugins folder that the glob will never find.
+  target = ENV['PLUGINS_DIR']
+  if target.nil? || target.empty?
+    abort 'dev:install: found no SketchUp Plugins folder — pass PLUGINS_DIR=...' if dirs.empty?
+
+    target = dirs.last
+  end
+  abort "dev:install: #{target} is not a directory" unless File.directory?(target)
+
+  loader = File.join(target, "#{PLUGIN_ID}_dev.rb")
+  root = File.join(SRC_DIR, "#{PLUGIN_ID}.rb").tr('\\', '/')
+  File.write(loader, <<~RUBY)
+    # frozen_string_literal: true
+    # Generated by `rake dev:install`. Delete this file to uninstall.
+    # Loads HtuScalePlusPlus from the working tree, NOT from an installed .rbz.
+    require '#{root}'
+  RUBY
+
+  warn "dev:install: wrote #{loader}"
+  warn "dev:install: it loads #{root}"
+  others = dirs - [target]
+  warn "dev:install: other SketchUp versions found: #{others.join(', ')}" if others.any?
+  warn 'dev:install: REMEMBER — this bypasses the .rbz entirely, so it cannot ' \
+       'reproduce risk #8 (the encrypted-build dialog failure). Tier 3 §3 still ' \
+       'needs one install of a genuinely encrypted build.'
+end
+
+# ------------------------------------------------------------- version:set
+#
+# The version appears in the root loader and is read from there by everything
+# else (`rake rbz` names the archive with it, `verify` prints it). One place,
+# but it is the one place a release forgets to touch.
+desc 'Set PLUGIN_VERSION in the root loader — VERSION=x.y.z'
+task 'version:set' do
+  wanted = ENV['VERSION'].to_s.strip
+  abort 'version:set: pass VERSION=x.y.z' if wanted.empty?
+  abort "version:set: #{wanted.inspect} is not x.y.z" unless wanted =~ /\A\d+\.\d+\.\d+\z/
+
+  path = File.join(SRC_DIR, "#{PLUGIN_ID}.rb")
+  body = File.read(path)
+  was = plugin_version
+  updated = body.sub(/(PLUGIN_VERSION\s*=\s*')[^']+(')/, "\\1#{wanted}\\2")
+  abort 'version:set: PLUGIN_VERSION line not found' if updated == body && was != wanted
+
+  File.write(path, updated)
+  warn "version:set: #{was} -> #{wanted}"
+  warn 'version:set: now run `rake docs:settings transfer:sums` and update the changelog'
+end
+
+desc 'verify + lint + rbz + rbz:verify'
+task release: %i[verify lint rbz] do
+  Rake::Task['rbz:verify'].invoke
+end
+
+task default: :verify

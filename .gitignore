@@ -1,0 +1,7 @@
+__MACOSX/
+.DS_Store
+._*
+Thumbs.db
+*.rbc
+.bundle/
+vendor/bundle/

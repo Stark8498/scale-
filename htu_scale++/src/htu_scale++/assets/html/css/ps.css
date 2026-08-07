@@ -1,0 +1,327 @@
+/* HtuScalePlusPlus dialog stylesheet.
+ *
+ * CEILING: flexbox, grid and custom properties. No :has(), no nesting, no
+ * subgrid, no container queries. SU2023's CEF is several Chromium releases
+ * behind current and there is no reliable way to ask it what it supports, so
+ * the rule is a floor everything since 2019 clears rather than a feature test
+ * (PLAN §6.2). `rake verify` greps the JS for the same reasons.
+ *
+ * No webfont. The dialog is a native panel and should read as one, so it uses
+ * the host's UI face; a downloaded font would also be a request CEF may refuse
+ * offline. Numbers are tabular so a column of lengths lines up on the decimal.
+ */
+
+:root {
+  /* Neutral with a violet bias, so the greys belong to the accent rather than
+     sitting next to it. */
+  --bg:        #f7f6fb;
+  --panel:     #ffffff;
+  --line:      #e2e0ec;
+  --line-firm: #c9c6d8;
+  --ink:       #1a1d21;
+  --ink-soft:  #5f6570;
+  --ink-faint: #8a8f9c;
+  --accent:      #6d4aff;
+  --accent-soft: #ede9ff;
+  --accent-edge: #c7bcff;
+  --amber:     #b06f00;
+  --amber-bg:  #fff4e0;
+  --danger:    #b3261e;
+  --danger-bg: #fdecea;
+  --radius: 6px;
+  --gap: 12px;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+        Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:        #16171c;
+    --panel:     #1e2027;
+    --line:      #2c2f38;
+    --line-firm: #3d414d;
+    --ink:       #eceef4;
+    --ink-soft:  #a8adba;
+    --ink-faint: #757b8a;
+    --accent:      #9d86ff;
+    --accent-soft: #262239;
+    --accent-edge: #443a72;
+    --amber:     #ffc061;
+    --amber-bg:  #3a2c12;
+    --danger:    #ff8a80;
+    --danger-bg: #3a1f1d;
+  }
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.45 var(--ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ------------------------------------------------------------------ chrome */
+
+header {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap);
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.subtitle {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+main {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--gap) 16px;
+}
+
+footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.spacer { flex: 1 1 auto; }
+
+/* ----------------------------------------------------------------- controls */
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-firm);
+  border-radius: var(--radius);
+  padding: 5px 11px;
+  cursor: pointer;
+}
+
+button:hover { border-color: var(--accent-edge); }
+button:active { background: var(--accent-soft); }
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button[disabled] {
+  color: var(--ink-faint);
+  cursor: default;
+  border-color: var(--line);
+  background: transparent;
+}
+
+button.primary {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+button.primary:hover { filter: brightness(1.08); }
+button.primary[disabled] { background: var(--line-firm); border-color: var(--line-firm); }
+
+button.danger { color: var(--danger); }
+
+input, select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line-firm);
+  border-radius: var(--radius);
+  padding: 4px 7px;
+  min-width: 0;
+}
+
+input.num { font-variant-numeric: tabular-nums; }
+input.bad { border-color: var(--danger); background: var(--danger-bg); }
+
+/* -------------------------------------------------------------- the table */
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 24px 1fr 46px 110px auto;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.row.head {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-faint);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding-bottom: 0;
+}
+
+.row.picked {
+  border-color: var(--accent-edge);
+  background: var(--accent-soft);
+}
+
+.row .len {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--ink-soft);
+}
+
+.row .axis {
+  color: var(--accent);
+  font-weight: 650;
+  text-align: center;
+}
+
+.row .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .actions { display: flex; gap: 6px; }
+
+.empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--ink-faint);
+  border: 1px dashed var(--line-firm);
+  border-radius: var(--radius);
+}
+
+/* -------------------------------------------------------------- the form */
+
+fieldset {
+  margin: 0 0 var(--gap);
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+legend {
+  padding: 0 6px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 1fr 168px;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+fieldset .field:first-of-type { border-top: 0; }
+
+.field .help {
+  grid-column: 1 / 2;
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
+.field .control { grid-row: 1 / 3; grid-column: 2 / 3; justify-self: stretch; }
+.field label { font-weight: 550; }
+
+/* A checkbox is not 168px wide and should not pretend to be. */
+.field .control input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.field .control select,
+.field .control input[type="text"] { width: 100%; }
+
+/* ------------------------------------------------------------------ tabs */
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 7px 12px;
+  color: var(--ink-soft);
+  background: transparent;
+}
+
+.tab[aria-selected="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+[hidden] { display: none !important; }
+
+/* ----------------------------------------------------------------- toasts */
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  max-width: 80%;
+  padding: 7px 14px;
+  border-radius: 14px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 12px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+#toast.show { opacity: 1; }
+#toast.warn { background: var(--amber-bg); color: var(--amber); }
+#toast.error { background: var(--danger-bg); color: var(--danger); }
+
+@media (prefers-reduced-motion: reduce) {
+  #toast { transition: none; }
+}

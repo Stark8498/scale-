@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HtuScalePlusPlus — Settings</title>
+<link rel="stylesheet" href="css/ps.css">
+</head>
+<body>
+
+<header>
+  <h1>Settings</h1>
+  <span class="subtitle">Saved as you change them</span>
+</header>
+
+<main id="form"></main>
+
+<footer>
+  <button id="diagnostics">Diagnostics</button>
+  <span class="spacer"></span>
+  <button id="reset" class="danger">Reset all</button>
+  <button id="close" class="primary">Close</button>
+</footer>
+
+<div id="toast"></div>
+
+<script src="js/ps.js"></script>
+<script>
+/* THE FORM IS BUILT FROM THE SCHEMA, never hand-written.
+ *
+ * Eighteen keys are declared once, in settings_schema.rb, and tc_settings_audit
+ * proves each has a real consumer. A hand-written form would be a nineteenth
+ * place a key can be forgotten — and one the audit cannot see into, because it
+ * greps Ruby. So this page knows how to render a bool, an enum, a length and a
+ * number, and knows nothing at all about which settings exist.
+ */
+(function (w) {
+  'use strict';
+  var PS = w.PS;
+  var values = {};
+
+  function control(field) {
+    if (field.type === 'bool') { return checkbox(field); }
+    if (field.values && field.values.length) { return select(field); }
+    return text(field);
+  }
+
+  function checkbox(field) {
+    var input = PS.el('input');
+    input.type = 'checkbox';
+    input.checked = !!values[field.name];
+    input.addEventListener('change', function () { write(field, input.checked, input); });
+    return input;
+  }
+
+  function select(field) {
+    var node = PS.el('select');
+    for (var i = 0; i < field.values.length; i++) {
+      var option = PS.el('option', '', humanise(field.values[i]));
+      option.value = field.values[i];
+      if (values[field.name] === field.values[i]) { option.selected = true; }
+      node.appendChild(option);
+    }
+    node.addEventListener('change', function () { write(field, node.value, node); });
+    return node;
+  }
+
+  function text(field) {
+    var input = PS.el('input', 'num');
+    input.type = 'text';
+    input.value = String(values[field.name]);
+    // On blur, not on every keystroke: a length is only a length once it is
+    // finished being typed, and "12" is a valid prefix of "1200".
+    input.addEventListener('change', function () { write(field, input.value, input); });
+    return input;
+  }
+
+  function write(field, value, node) {
+    var payload = {};
+    payload[field.name] = value;
+    PS.call('ps_settings_set', payload).then(function (r) {
+      var bad = (r.invalid || []).indexOf(field.name) >= 0;
+      node.className = bad ? (node.className.replace(' bad', '') + ' bad')
+                           : node.className.replace(' bad', '');
+      values = r.settings || values;
+      if (bad) {
+        PS.toast('That value was not accepted.', 'warn');
+        refill(field, node);
+      }
+    }).catch(PS.fail);
+  }
+
+  // Put back what the store actually holds. Leaving the rejected text on screen
+  // would mean the dialog and the extension disagree, and only one of them is
+  // acting on it.
+  function refill(field, node) {
+    if (node.type === 'checkbox') { node.checked = !!values[field.name]; }
+    else { node.value = String(values[field.name]); }
+  }
+
+  function humanise(token) {
+    return token.charAt(0).toUpperCase() + token.slice(1).replace(/_/g, ' ');
+  }
+
+  function render(fields) {
+    var host = PS.byId('form');
+    PS.clear(host);
+    var groups = {};
+    var order = [];
+    for (var i = 0; i < fields.length; i++) {
+      var name = fields[i].group;
+      if (!groups[name]) { groups[name] = []; order.push(name); }
+      groups[name].push(fields[i]);
+    }
+    for (var g = 0; g < order.length; g++) {
+      host.appendChild(fieldset(order[g], groups[order[g]]));
+    }
+  }
+
+  function fieldset(name, fields) {
+    var box = PS.el('fieldset');
+    box.appendChild(PS.el('legend', '', name));
+    for (var i = 0; i < fields.length; i++) { box.appendChild(row(fields[i])); }
+    return box;
+  }
+
+  function row(field) {
+    var node = PS.el('div', 'field');
+    var label = PS.el('label', '', field.label);
+    label.htmlFor = 'f-' + field.name;
+    node.appendChild(label);
+    var holder = PS.el('div', 'control');
+    var input = control(field);
+    input.id = 'f-' + field.name;
+    holder.appendChild(input);
+    node.appendChild(holder);
+    if (field.help) { node.appendChild(PS.el('div', 'help', field.help)); }
+    return node;
+  }
+
+  function load() {
+    PS.call('ps_settings_get', {}).then(function (r) {
+      values = r.settings || {};
+      return PS.call('ps_settings_fields', {});
+    }).then(function (r) {
+      render(r.fields || []);
+    }).catch(PS.fail);
+  }
+
+  PS.byId('reset').addEventListener('click', function () {
+    PS.call('ps_settings_reset', {}).then(function (r) {
+      values = r.settings || values;
+      PS.toast('Reset to defaults');
+      load();
+    }).catch(PS.fail);
+  });
+  PS.byId('close').addEventListener('click', function () { PS.call('ps_close', {}); });
+  PS.byId('diagnostics').addEventListener('click', function () {
+    PS.call('ps_diagnostics', {}).then(function (r) {
+      PS.toast('Written to the log');
+      if (w.console && w.console.log) { w.console.log(r.text); }
+    }).catch(PS.fail);
+  });
+
+  PS.on('settings', function (payload) { values = payload || values; load(); });
+
+  w.addEventListener('DOMContentLoaded', load);
+}(window));
+</script>
+</body>
+</html>

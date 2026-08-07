@@ -1,0 +1,86 @@
+plugins:
+  - rubocop-sketchup
+
+AllCops:
+  NewCops: enable
+  # SU2023 ships Ruby 2.7; SU2024+ ships 3.2. Target the floor so we never emit
+  # syntax the oldest supported host cannot parse.
+  TargetRubyVersion: 2.7
+  Include:
+    - 'src/**/*.rb'
+    - 'Rakefile'
+  Exclude:
+    - 'build/**/*'
+    - 'tools/node_modules/**/*'
+  # NOTE: src/htu_scale++/vendor/ is deliberately NOT excluded here.
+  #
+  # Vendored code must stay visible to the SketchUp cops. The failure this
+  # prevents is nasty: a `require_relative` inside the vendored sketchup-bridge
+  # works perfectly in development and then silently breaks in the released
+  # .rbz, because require_relative cannot load the .rbe that the Extension
+  # Warehouse produces. The dialogs simply never open, with no Ruby-side signal.
+  # Vendor is excluded from the Style/Layout/Metrics departments instead — see
+  # the bottom of this file.
+
+SketchupRequirements:
+  Enabled: true
+SketchupDeprecations:
+  Enabled: true
+SketchupPerformance:
+  Enabled: true
+SketchupSuggestions:
+  Enabled: true
+SketchupBugs:
+  Enabled: true
+
+# The Extension Warehouse requires a single unique root namespace, which this
+# cop needs told explicitly.
+SketchupRequirements/ExtensionNamespace:
+  Enabled: true
+
+SketchupSuggestions/FileEncoding:
+  Enabled: true
+
+# Viewport draw callbacks are genuinely long and splitting them costs clarity
+# without reducing complexity.
+Metrics/MethodLength:
+  Max: 40
+  Exclude:
+    - 'src/htu_scale++/render/**/*'
+Metrics/AbcSize:
+  Max: 30
+Metrics/ClassLength:
+  Max: 250
+
+Layout/LineLength:
+  Max: 100
+
+# Sketchup::Tool, Sketchup::Overlay and the observer classes dictate their own
+# callback names, and they are camelCase: onMouseMove, getExtents, enableVCB?,
+# expectsStartupModelNotifications. Renaming them to snake_case does not make
+# them snake_case — it makes them never called.
+Naming/MethodName:
+  AllowedPatterns:
+    - '^(on|get|enable|expects)[A-Z]'
+
+Style/Documentation:
+  Enabled: false
+
+# SU2023 runs Ruby 2.7, where `def foo = expr` is a SyntaxError — a parse
+# failure, not a lint offence. TargetRubyVersion alone will not stop it being
+# written, so ban the style outright as a second line of defence behind the
+# `ruby -c` gate in `rake verify`.
+Style/EndlessMethod:
+  EnforcedStyle: disallow
+
+# Vendored third-party code: we do not restyle it (that would make upstream
+# diffs unreadable), but the SketchUp cops above still inspect it.
+Style:
+  Exclude: &vendor
+    - 'src/htu_scale++/vendor/**/*'
+Layout:
+  Exclude: *vendor
+Metrics:
+  Exclude: *vendor
+Naming:
+  Exclude: *vendor

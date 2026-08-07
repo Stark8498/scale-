@@ -1,0 +1,12 @@
+{
+  "name": "htu-scale-tools",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Build-time tooling for HtuScalePlusPlus. Not shipped in the .rbz.",
+  "scripts": {
+    "glyphs": "node build_glyphs.js"
+  },
+  "dependencies": {
+    "opentype.js": "^1.3.4"
+  }
+}
