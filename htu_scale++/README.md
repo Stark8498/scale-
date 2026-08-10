@@ -237,8 +237,11 @@ full `interact/scale_tool`
 **M5** `model/{snapping,parent_fit}` · `render/icons` ·
 `render/parts/{snap_ticks,tooltip}` · `interact/{vcb,actions,context_menu}` ·
 `app/{commands,toolbar,menus}` · `tools/build_icons.rb` + 40 generated files
+(`snap_ticks` deleted D102, `toolbar` D101 — this list is what each milestone
+built, not what ships)
 **M6** `render/text/{flatten,tess,cache}` · the tessellated branch of `render/text/renderer`
-**M7** `model/{reference_dims,favorites,favorites_csv}` · `render/parts/reference_ghosts` ·
+**M7** `model/{reference_dims,favorites,favorites_csv}` ·
+`render/parts/reference_ghosts` (deleted D104) ·
 `interact/{overlay_installer,scale_overlay}` · `dialogs/{host,settings_dialog,favorites_dialog}` ·
 `app/{observers,model_binding,boot}` · `assets/html/*`
 **Tier 1** `test/support/{su_stub,fake_view}` + 35 suites

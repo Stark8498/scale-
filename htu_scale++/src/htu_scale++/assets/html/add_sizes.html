@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HtuScalePlusPlus — Add favourite sizes</title>
+<link rel="stylesheet" href="css/ps.css">
+</head>
+<body>
+
+<header>
+  <h1>Add favourite sizes</h1>
+  <span class="spacer"></span>
+  <span class="subtitle" id="count"></span>
+</header>
+
+<main>
+  <div class="row head"><span>Saved sizes</span></div>
+  <div class="rows" id="saved"></div>
+</main>
+
+<footer>
+  <input type="text" id="size" class="num" placeholder="900mm" size="12">
+  <button id="add" class="primary">Add</button>
+  <span class="spacer"></span>
+  <button id="close">OK</button>
+</footer>
+
+<div id="toast"></div>
+
+<script src="js/ps.js"></script>
+<script>
+/* THE PAGE HOLDS NO MODEL OF ITS OWN.
+ *
+ * Every call returns the whole list and the list is re-rendered from it, so a
+ * refused entry cannot leave a row on screen that is not in the store. The
+ * alternative — append locally, trust the reply — shows the user a size they
+ * do not have the moment anything goes wrong, and this window exists precisely
+ * so that adding is confirmed one entry at a time.
+ *
+ * ES2017 CEILING, same as ps.js: no optional chaining, no nullish coalescing.
+ * `rake verify` greps for them.
+ */
+(function (w) {
+  'use strict';
+  var PS = w.PS;
+
+  function render(state) {
+    var list = PS.byId('saved');
+    var rows = (state && state.rows) || [];
+    PS.clear(list);
+    if (!rows.length) {
+      list.appendChild(PS.el('div', 'row empty', 'Nothing saved yet'));
+    } else {
+      for (var i = 0; i < rows.length; i++) {
+        var row = PS.el('div', 'row');
+        row.appendChild(PS.el('span', 'num', rows[i].label));
+        list.appendChild(row);
+      }
+    }
+    PS.byId('count').textContent = rows.length + (rows.length === 1 ? ' size' : ' sizes');
+    /* The newest row is the one just added, and on a full list it is the one
+     * off the bottom of the window — which reads as "nothing happened". */
+    list.scrollTop = list.scrollHeight;
+  }
+
+  function submit() {
+    var field = PS.byId('size');
+    var text = field.value.trim();
+    if (!text) { return; }
+    PS.call('ps_sizes_add', { text: text }).then(function (state) {
+      render(state);
+      if (state.ok && state.duplicate) {
+        PS.toast(text + ' is already in the list');
+        field.select();
+        return;
+      }
+      if (!state.ok) {
+        /* The text STAYS in the field and is selected, so the fix is to type
+         * over it rather than to remember what was wrong with it. */
+        PS.toast('Cannot read "' + text + '" as a size', 'error');
+        field.select();
+        return;
+      }
+      field.value = '';
+      field.focus();
+    }, PS.fail);
+  }
+
+  PS.byId('add').addEventListener('click', submit);
+  PS.byId('size').addEventListener('keydown', function (e) {
+    /* Enter is Add, not OK. Typing a size and pressing Enter must never be the
+     * gesture that closes the window with the size unsaved. */
+    if (e.key === 'Enter' || e.keyCode === 13) {
+      e.preventDefault();
+      submit();
+    }
+  });
+  PS.byId('close').addEventListener('click', function () {
+    PS.call('ps_close', {}).then(function () {}, function () {});
+  });
+
+  PS.call('ps_sizes_state', {}).then(render, PS.fail);
+  PS.byId('size').focus();
+}(window));
+</script>
+</body>
+</html>

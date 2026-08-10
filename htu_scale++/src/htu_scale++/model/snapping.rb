@@ -2,14 +2,13 @@
 
 module HtuScalePlusPlus
   module Model
-    # Feature #14. THE sole owner of the snapping maths AND of the tick
-    # positions the renderer draws.
+    # Feature #14. THE sole owner of the snapping maths.
     #
-    # One owner because the two halves have to agree exactly: a tick drawn at
-    # 1200 mm that the drag then snaps to 1199.9 mm is worse than no tick at
-    # all — the user aims at the mark and the number disagrees with the mark.
-    # `Parts::SnapTicks` converts what this module returns into pixels and does
-    # no arithmetic of its own.
+    # It owned the RULER as well until D102 — the tick positions a renderer drew
+    # along each dimension line. One owner, because a tick drawn at 1200 mm that
+    # the drag then snapped to 1199.9 mm would be worse than no tick at all. The
+    # ruler is gone; the two halves cannot disagree because there is only one
+    # half left.
     #
     # THE `0.0` SENTINEL. `Settings.snap_increment` of 0.0 does not mean "snap
     # to nothing"; it means "derive the increment from the model's own unit
@@ -42,12 +41,6 @@ module HtuScalePlusPlus
       }.freeze
 
       FALLBACK = 1.0 / 16.0
-
-      # Below this the ticks are closer together than the eye can separate and
-      # the batch is thousands of segments for a grey smear. Checked in LP, so
-      # it is a zoom question, not a model-size one.
-      MIN_TICK_SPACING_PX = 4.0
-      TICK_CAP = 400
 
       class << self
         def enabled?
@@ -100,41 +93,6 @@ module HtuScalePlusPlus
           session.reference_values
         rescue StandardError
           []
-        end
-
-        # The increment grid along one axis, as world inches measured from the
-        # dimension's own start.
-        #
-        # Deliberately NOT a function of the drag: a ruler's ticks do not move
-        # when you pick something up. They show the granularity the axis will
-        # snap to, which is information the user needs BEFORE deciding whether
-        # to switch snapping off.
-        #
-        # @return [Array<Float>] ascending, always starting at 0.0, capped
-        def ticks(axis, session)
-          return [] unless enabled?
-
-          target = session.target
-          return [] if target.nil?
-
-          span = target.live_length(axis).abs
-          step = increment(session.model)
-          return [] unless span.finite? && span.positive? && step.positive?
-
-          count = (span / step).floor
-          return [] if count.zero?
-          return [] if count > TICK_CAP
-
-          (0..count).map { |i| i * step }
-        end
-
-        # All three axes at once, which is what Session#layout_input needs.
-        # nil — not an empty hash — when snapping is off, so the renderer can
-        # tell "no ticks" from "snapping is not on".
-        def tick_table(session)
-          return nil unless enabled?
-
-          [0, 1, 2].each_with_object({}) { |axis, out| out[axis] = ticks(axis, session) }
         end
 
         def describe(model)

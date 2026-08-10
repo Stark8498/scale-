@@ -111,7 +111,7 @@ class TcSettings < Minitest::Test
   def test_a_corrupt_stored_value_degrades_to_the_default
     Sketchup.write_default(Settings::SECTION, 'dim_text_size', 'enormous')
     Settings.forget_cache!
-    assert_equal('medium', Settings.dim_text_size)
+    assert_equal('small', Settings.dim_text_size)
   end
 
   def test_on_change_fires_once_per_real_change
@@ -137,7 +137,7 @@ class TcSettings < Minitest::Test
     Settings.reset!
     assert_equal('free', Settings.axis_lock)
     assert_equal(false, Settings.snap_enabled)
-    assert_equal('medium', Settings.dim_text_size)
+    assert_equal('small', Settings.dim_text_size)
   end
 
   def test_unknown_key_returns_nil_instead_of_raising

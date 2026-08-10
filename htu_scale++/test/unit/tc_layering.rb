@@ -33,16 +33,17 @@ class TcLayering < Minitest::Test
     'render/icons' => 4, 'render/perf' => 4, 'render/repaint' => 4,
     'render/extents' => 4, 'render/layout' => 4, 'render/hud' => 4,
     'render/parts/silhouette' => 4, 'render/parts/dimensions' => 4,
+    'render/parts/axes' => 4, 'render/axis_lock' => 4,
     'render/parts/handles' => 4, 'render/parts/tooltip' => 4,
-    'render/parts/snap_ticks' => 4, 'render/parts/reference_ghosts' => 4,
     'interact/machine' => 5, 'interact/modifiers' => 5, 'interact/cursors' => 5,
     'interact/vcb' => 5, 'interact/actions' => 5, 'interact/context_menu' => 5,
     'interact/gesture' => 5, 'interact/scale_tool' => 5,
     'interact/scale_overlay' => 5, 'interact/overlay_installer' => 5,
     'dialogs/host' => 6, 'dialogs/favorites_dialog' => 6,
+    'dialogs/add_sizes_dialog' => 6,
     'dialogs/settings_dialog' => 6,
     'app/session' => 7, 'app/model_binding' => 7, 'app/observers' => 7,
-    'app/commands' => 7, 'app/toolbar' => 7, 'app/menus' => 7, 'app/boot' => 7,
+    'app/commands' => 7, 'app/menus' => 7, 'app/boot' => 7,
     'main' => 8
   }.freeze
 

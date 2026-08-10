@@ -35,8 +35,8 @@ module HtuScalePlusPlus
         :snap_increment => 'The increment to round to. Leave at zero to follow the ' \
                            "model's own units.",
         :snap_to_reference => 'Also snap to the sizes of nearby objects.',
-        :reference_dims_enabled => 'Measure nearby objects and mark their sizes on the ' \
-                                   'dimension lines.',
+        :reference_dims_enabled => 'Measure nearby objects, so a drag can snap to their ' \
+                                   'sizes and the favourites list can offer them.',
         :parent_fit_mode => 'Stretch fills the parent on every axis; fit keeps the ' \
                             'shape and stays inside; fill keeps the shape and covers.',
         :parent_fit_axes => 'Which axes Scale to Parent may change.',

@@ -18,6 +18,7 @@ class TcDialogs < Minitest::Test
   Host = HtuScalePlusPlus::Dialogs::Host
   SettingsDialog = HtuScalePlusPlus::Dialogs::SettingsDialog
   FavoritesDialog = HtuScalePlusPlus::Dialogs::FavoritesDialog
+  AddSizesDialog = HtuScalePlusPlus::Dialogs::AddSizesDialog
   Favorites = HtuScalePlusPlus::Model::Favorites
   Settings = HtuScalePlusPlus::Settings
 
@@ -386,6 +387,84 @@ class TcDialogs < Minitest::Test
 
   HTML_DIR = File.join(HtuScalePlusPlus::PATH, 'assets', 'html')
 
+  # ----------------------------------------------------- add sizes (D99)
+
+  def add_one(text)
+    AddSizesDialog.callbacks['ps_sizes_add'].call('text' => text)
+  end
+
+  # EVERY reply is the whole list, never a delta. The page renders what Ruby
+  # says and holds no model of its own, so a refused entry cannot leave a row
+  # on screen that is not in the store.
+  def test_every_add_reply_carries_the_whole_list
+    AddSizesDialog.context = nil
+    %w[100mm 200mm].each { |t| add_one(t) }
+    reply = add_one('nonsense')
+    refute(reply['ok'])
+    assert_equal(2, reply['rows'].size, 'a refusal must still say what IS saved')
+    assert_equal(%w[id label inches].sort, reply['rows'].first.keys.sort)
+  end
+
+  def test_one_add_at_a_time_and_each_one_answers
+    AddSizesDialog.context = { :axis => 0 }
+    reply = add_one('45mm')
+    assert(reply['ok'])
+    assert_equal('45mm', reply['added'])
+    assert_equal(1, Favorites.count)
+    assert_in_delta(45 / 25.4, Favorites.rows.first.inches, 1.0e-6)
+  end
+
+  # The text stays in the field on a refusal, which is only useful if Ruby
+  # actually refuses rather than saving something it guessed at.
+  def test_an_unreadable_size_saves_nothing
+    AddSizesDialog.context = nil
+    reply = add_one('4OO')
+    refute(reply['ok'])
+    assert_equal('unreadable', reply['reason'])
+    assert_equal(0, Favorites.count)
+  end
+
+  def test_an_empty_field_is_refused_without_a_store_write
+    reply = add_one('   ')
+    refute(reply['ok'])
+    assert_equal('empty', reply['reason'])
+    assert_equal(0, Favorites.count)
+  end
+
+  # A duplicate is NOT an error: the user asked for it to be in the list and it
+  # is in the list. It is reported so the page can say so rather than looking
+  # like it did nothing.
+  def test_a_duplicate_is_reported_but_not_an_error_and_not_a_second_row
+    AddSizesDialog.context = nil
+    add_one('300mm')
+    reply = add_one('300mm')
+    assert(reply['ok'])
+    assert(reply['duplicate'])
+    assert_equal(1, Favorites.count)
+  end
+
+  # The axis is bookkeeping — since D96 a favourite applies to whichever axis
+  # was right-clicked — but it must still be the axis the gesture named.
+  def test_the_axis_comes_from_the_gesture_that_opened_the_window
+    Host.open(:add_sizes, :axis => 2)
+    assert_equal(2, AddSizesDialog.axis)
+    add_one('500mm')
+    assert_equal(2, Favorites.rows.first.axis)
+  end
+
+  def test_an_absent_or_nonsense_context_falls_back_to_x
+    [nil, 'sideways', { :axis => 9 }, { :axis => -1 }].each do |context|
+      AddSizesDialog.context = context
+      assert_equal(0, AddSizesDialog.axis, "#{context.inspect} was taken seriously")
+    end
+  end
+
+  def test_the_window_is_a_kind_the_host_knows
+    assert_includes(Host::KINDS, :add_sizes)
+    assert_equal('add_sizes.html', Host::FILES[:add_sizes])
+    assert(File.exist?(File.join(HTML_DIR, 'add_sizes.html')))
+  end
+
   def pages
     Dir.glob(File.join(HTML_DIR, '*.html'))
   end
@@ -401,7 +480,7 @@ class TcDialogs < Minitest::Test
   end
 
   def test_every_callback_the_pages_call_is_registered
-    registered = Host.send(:callbacks, :favorites).keys | Host.send(:callbacks, :settings).keys
+    registered = Host::KINDS.flat_map { |kind| Host.send(:callbacks, kind).keys }.uniq
     pages.each do |page|
       called = File.read(page).scan(/PS\.call\('([^']+)'/).flatten.uniq
       missing = called - registered

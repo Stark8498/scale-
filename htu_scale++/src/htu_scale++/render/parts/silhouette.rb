@@ -28,21 +28,23 @@ module HtuScalePlusPlus
           }
         end
 
-        # Paint half.
+        # Paint half. ONE call: the yellow stroke, bare (D87).
         #
-        # The halo is DARK here, not white. Everywhere else in the extension a
-        # white halo separates a coloured stroke from the model behind it, but
-        # amber under white on SketchUp's near-white default sky is two
-        # invisible strokes stacked. This is the one place the technique has to
-        # invert.
+        # There WAS a dark halo here, and it was the one place in the extension
+        # where the two-pass technique inverted — a white halo under amber on
+        # SketchUp's near-white default sky is two invisible strokes stacked, so
+        # this one went dark instead. The product owner's reference has no dark
+        # edge on its yellow box, so the halo is gone.
+        #
+        # The cost is real and is accepted rather than hidden: bare yellow on a
+        # white or pale-yellow face has very little contrast, and the silhouette
+        # is what tells the user WHICH object is selected. If that turns out to
+        # matter on real models, the fix is a halo again, not a different
+        # yellow — no yellow is legible on yellow.
         def self.paint(canvas, segments)
           return false if segments.nil? || segments.size < 4
 
-          canvas.halo_lines(segments,
-                            Palette.color(:selection),
-                            Metrics::SILHOUETTE_W,
-                            Canvas::SOLID,
-                            :halo => Palette.color(:bbox_halo))
+          canvas.lines(segments, Palette.color(:selection), Metrics::SILHOUETTE_W)
           true
         end
       end

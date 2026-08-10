@@ -22,16 +22,19 @@ module HtuScalePlusPlus
     # captured session would keep scaling a model the user has closed. Same
     # reasoning as App::Commands, same mechanism: L7 installs a resolver.
     module Host
-      KINDS = %i[favorites settings].freeze
+      KINDS = %i[favorites settings add_sizes].freeze
 
       TITLES = { :favorites => "#{PLUGIN_NAME} — Favorite Dimensions",
-                 :settings => "#{PLUGIN_NAME} — Settings" }.freeze
+                 :settings => "#{PLUGIN_NAME} — Settings",
+                 :add_sizes => "#{PLUGIN_NAME} — Add favourite sizes" }.freeze
 
-      FILES = { :favorites => 'favorites.html', :settings => 'settings.html' }.freeze
+      FILES = { :favorites => 'favorites.html', :settings => 'settings.html',
+                :add_sizes => 'add_sizes.html' }.freeze
 
       SIZES = {
         :favorites => { :width => 640, :height => 540, :min_width => 460, :min_height => 340 },
-        :settings => { :width => 520, :height => 620, :min_width => 420, :min_height => 380 }
+        :settings => { :width => 520, :height => 620, :min_width => 420, :min_height => 380 },
+        :add_sizes => { :width => 380, :height => 420, :min_width => 320, :min_height => 260 }
       }.freeze
 
       class << self
@@ -58,10 +61,14 @@ module HtuScalePlusPlus
           false
         end
 
+        # @param context [Object, nil] whatever the gesture that opened it knew
+        #   and the dialog needs — see AddSizesDialog.context= (D99).
         # @return [Boolean] whether a dialog is now on screen
-        def open(kind)
+        def open(kind, context = nil)
           kind = kind.to_sym
           return false unless KINDS.include?(kind)
+
+          AddSizesDialog.context = context if kind == :add_sizes
           return bring_forward(kind) if open?(kind)
 
           dlg = build(kind)
@@ -216,7 +223,11 @@ module HtuScalePlusPlus
             'ps_diagnostics' => ->(_a) { { 'text' => diagnostics_text } },
             'ps_close' => ->(_a) { close(kind) && {} }
           }
-          kind == :favorites ? common.merge(FavoritesDialog.callbacks) : common
+          case kind
+          when :favorites then common.merge(FavoritesDialog.callbacks)
+          when :add_sizes then common.merge(AddSizesDialog.callbacks)
+          else common
+          end
         end
 
         def state

@@ -18,7 +18,7 @@ fails if a name appears in both.
 | `uniform_from_corner` | bool | `true` |  |  |
 | `origin_mode` | enum | `"opposite"` | `handle`, `opposite`, `center` |  |
 | `show_dimensions` | bool | `true` |  |  |
-| `dim_text_size` | enum | `"medium"` | `small`, `medium`, `large` |  |
+| `dim_text_size` | enum | `"small"` | `small`, `medium`, `large` |  |
 | `handles_visible` | bool | `true` |  |  |
 | `handle_set` | enum | `"all"` | `corners`, `faces`, `corners_faces`, `all` |  |
 | `tooltips_visible` | bool | `true` |  |  |

@@ -53,18 +53,31 @@ module HtuScalePlusPlus
         sanitize(::Kernel.format('%.3f', inches.to_f))
       end
 
-      # Main viewport dimensions always name their unit, as a dimension in a
-      # screenshot has no surrounding Model Info panel to disambiguate it.
-      # SketchUp's formatter still owns conversion, precision, decimal marks
-      # and architectural/fractional notation; this only restores the current
-      # unit suffix when "Suppress units display" removed it.
+      # A viewport dimension carries the NUMBER only (D86, reversing D80): the
+      # product owner's reference reads `800 / 400 / 386`, not `800 mm`.
+      #
+      # This has to STRIP, not merely refrain from adding. SketchUp's own
+      # formatter emits `800 mm` on any model that has not ticked "Suppress
+      # units display", so D80 — which appended a suffix only when one was
+      # missing — was a no-op on every default model. The `mm` in the screenshot
+      # came from SketchUp, and deleting D80 alone would have changed nothing at
+      # all on screen. Measured before writing this, not assumed.
+      #
+      # IMPERIAL MARKS ARE NOT STRIPPED. `2' 6"` without them is `2 6`, which is
+      # not a shorter label but a false one. Only word units come off.
+      #
+      # Driven by the model's declared unit rather than by "delete any trailing
+      # letters", so a unit this table does not know keeps its suffix instead of
+      # being silently mangled.
+      IMPERIAL_MARKS = ['"', "'"].freeze
+
       def format_dimension(inches, model)
         text = format(inches)
         suffix = dimension_suffix(model)
-        return text if suffix.nil? || suffix_present?(text, suffix)
+        return text if suffix.nil? || IMPERIAL_MARKS.include?(suffix)
 
-        separator = suffix.length > 1 ? ' ' : ''
-        sanitize("#{text}#{separator}#{suffix}")
+        stripped = text.sub(/\s*#{Regexp.escape(suffix)}\s*\z/i, '')
+        stripped.strip.empty? ? text : sanitize(stripped)
       end
 
       # @return [Float, nil] inches. nil means "the user typed something that is
@@ -122,14 +135,6 @@ module HtuScalePlusPlus
       rescue StandardError => e
         Log.exception('Units.dimension_suffix', e)
         nil
-      end
-
-      def suffix_present?(text, suffix)
-        case suffix
-        when '"' then text.include?('"')
-        when "'" then text.include?("'") || text.include?('"')
-        else text =~ /#{Regexp.escape(suffix)}\s*\z/i
-        end
       end
 
       def sanitize(str)

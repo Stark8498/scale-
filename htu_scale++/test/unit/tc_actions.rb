@@ -11,7 +11,6 @@ require_relative '../support/fake_view'
 class TcActions < Minitest::Test
   Actions = HtuScalePlusPlus::Interact::Actions
   Commands = HtuScalePlusPlus::App::Commands
-  Toolbar = HtuScalePlusPlus::App::Toolbar
   Menus = HtuScalePlusPlus::App::Menus
   ContextMenu = HtuScalePlusPlus::Interact::ContextMenu
   Settings = HtuScalePlusPlus::Settings
@@ -58,9 +57,16 @@ class TcActions < Minitest::Test
     end
   end
 
-  def test_every_toolbar_action_has_an_icon
-    missing = Actions::TOOLBAR.compact.reject { |id| Actions[id].icon }
-    assert_empty(missing, "a toolbar button with no icon is a blank square: #{missing.inspect}")
+  # The toolbar went at D101, so nothing shows an icon on a button any more —
+  # but UI::Command still carries them, and a menu built from commands with a
+  # missing icon is a support call about a broken install. Asserted over the
+  # registry now, which is a wider net than TOOLBAR ever was.
+  def test_every_action_that_claims_an_icon_has_a_real_one
+    bases = Actions.registry.values.map(&:icon).compact
+    refute_empty(bases)
+    bases.each do |base|
+      refute_nil(HtuScalePlusPlus::Render::Icons.small(base), base)
+    end
   end
 
   # Icon bases become filenames and are asserted present by the packaging
@@ -233,17 +239,13 @@ class TcActions < Minitest::Test
 
   # ----------------------------------------------------------------- toolbar
 
-  def test_the_toolbar_holds_the_declared_commands_in_order
-    bar = Toolbar.install
-    refute_nil(bar)
-    assert_equal(Actions::TOOLBAR.compact.size, bar.commands.size)
-    assert_equal(1, bar.restores)
-  end
-
-  def test_installing_the_toolbar_twice_returns_the_same_one
-    first = Toolbar.install
-    assert_same(first, Toolbar.install)
-    assert_equal(1, first.restores, 'restore() again re-shows a toolbar the user just closed')
+  # D101 REMOVED IT. Asserted as an absence, and at the level that matters: not
+  # "the module is gone" — which a `defined?` would say and a reinstated call
+  # site would not disturb — but "nothing in the extension can build one".
+  def test_there_is_no_toolbar_to_build
+    refute(HtuScalePlusPlus::App.const_defined?(:Toolbar), 'App::Toolbar is back')
+    refute(Actions.const_defined?(:TOOLBAR), 'the TOOLBAR surface is back')
+    refute_includes(Actions.surfaces.keys, :toolbar)
   end
 
   # -------------------------------------------------------------------- menu
@@ -287,6 +289,187 @@ class TcActions < Minitest::Test
     assert_equal(MF_CHECKED, menu.validations[item].call)
     Settings.axis_lock = 'free'
     assert_equal(MF_UNCHECKED, menu.validations[item].call)
+  end
+
+  # ------------------------------------------------- dimension menu (D96)
+
+  # A layout, and the LP position of the label for one axis, so the menu can be
+  # opened on it exactly as a right-click would.
+  def dim_point(axis = 0)
+    select_group(:max => [40, 30, 20])
+    @session.layout.ensure!(@view, @session.layout_input)
+    dim = @session.layout.dims.find { |d| d.axis == axis }
+    refute_nil(dim, "no dimension on axis #{axis}")
+    [dim, dim.mid_lp]
+  end
+
+  def test_the_favourites_appear_only_when_the_click_lands_on_a_number
+    dim, point = dim_point
+    HtuScalePlusPlus::Model::Favorites.upsert(nil, 'a name nobody sees', 0, dim.length_in)
+    # An item is titled by the row's LABEL, which is derived from the stored
+    # inches at read time. The store is unit-agnostic and the menu inherits
+    # that: change the model's units and every item re-labels itself.
+    label = HtuScalePlusPlus::Model::Favorites.rows.first.label
+    refute_equal('a name nobody sees', label)
+
+    on_label = UI::Menu.new('context')
+    ContextMenu.build(on_label, @session, point)
+    assert_includes(on_label.titles, label)
+
+    elsewhere = UI::Menu.new('context')
+    ContextMenu.build(elsewhere, @session, [1.0, 1.0])
+    refute_includes(elsewhere.titles, label, 'a list that applies to no number')
+
+    no_point = UI::Menu.new('context')
+    ContextMenu.build(no_point, @session)
+    refute_includes(no_point.titles, label)
+  end
+
+  # THE POINT OF PUTTING IT HERE: a favourite is a LENGTH, and the gesture has
+  # already chosen which dimension it goes on. A 550 saved against X applies to
+  # Y when the user right-clicks the Y number.
+  def test_a_favourite_applies_to_the_axis_that_was_right_clicked
+    HtuScalePlusPlus::Model::Favorites.upsert(nil, 'saved on X', 0, 25.0)
+    _dim, point = dim_point(1)
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    entry = menu.items.find { |i| i[:title] == '25"' || i[:title].to_s.start_with?('25') }
+    refute_nil(entry, "no favourite item in #{menu.titles.inspect}")
+    entry[:block].call
+    assert_in_delta(25.0, @session.target.live_length(1), 1.0e-6,
+                    'the favourite went to the axis it was saved on')
+  end
+
+  def open_item(title, point)
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    entry = menu.items.find { |i| i[:title] == title }
+    refute_nil(entry, "no #{title} in #{menu.titles.inspect}")
+    entry
+  end
+
+  # D99. `Add...` opens a window, and the context menu's only job is to open it
+  # with the axis that was right-clicked. Everything the window does is
+  # AddSizesDialog's, and tested there.
+  def test_add_opens_the_window_for_the_axis_that_was_right_clicked
+    opened = []
+    Actions.dialogs = { :open => ->(kind, context = nil) { opened << [kind, context]; true } }
+    _dim, point = dim_point(1)
+    open_item('Add...', point)[:block].call
+    assert_equal([[:add_sizes, { :axis => 1 }]], opened)
+    assert_equal(0, HtuScalePlusPlus::Model::Favorites.count,
+                 'the menu itself must save nothing')
+  end
+
+  def test_add_is_offered_even_when_there_is_nothing_saved
+    _dim, point = dim_point
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    assert_includes(menu.titles, 'Add...')
+  end
+
+  # One row per favourite, each a Keep/Delete dropdown, so several go at once.
+  def test_del_deletes_every_row_marked_for_it_and_keeps_the_rest
+    _dim, point = dim_point
+    ['10mm', '20mm', '30mm'].each_with_index do |label, i|
+      HtuScalePlusPlus::Model::Favorites.upsert(nil, label, 0, 10.0 + i)
+    end
+    UI.inputbox_result = %w[Delete Keep Delete]
+    open_item('Del...', point)[:block].call
+    assert_equal(1, HtuScalePlusPlus::Model::Favorites.count)
+    assert_in_delta(11.0, HtuScalePlusPlus::Model::Favorites.rows.first.inches, 1.0e-6)
+  end
+
+  def test_the_del_dialog_offers_keep_and_delete_for_every_row
+    _dim, point = dim_point
+    2.times { |i| HtuScalePlusPlus::Model::Favorites.upsert(nil, "f#{i}", 0, 10.0 + i) }
+    open_item('Del...', point)[:block].call
+    call = UI.inputbox_calls.last
+    assert_equal(2, call[:prompts].size)
+    assert_equal(%w[Keep Keep], call[:defaults])
+    assert_equal(['Keep|Delete', 'Keep|Delete'], call[:list])
+  end
+
+  # Pressing OK without touching anything must be a no-op, not a massacre.
+  def test_the_del_dialog_defaults_to_keeping_everything
+    _dim, point = dim_point
+    3.times { |i| HtuScalePlusPlus::Model::Favorites.upsert(nil, "f#{i}", 0, 10.0 + i) }
+    open_item('Del...', point)[:block].call
+    assert_equal(3, HtuScalePlusPlus::Model::Favorites.count)
+  end
+
+  def test_del_is_not_offered_when_there_is_nothing_to_delete
+    _dim, point = dim_point
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    refute_includes(menu.titles, 'Del...')
+    assert_includes(menu.titles, 'Add...')
+  end
+
+  # A 500-row inputbox is not a dialog. The cap is stated in the TITLE, and
+  # deleting what is shown reveals the next batch — nothing is unreachable.
+  def test_the_del_dialog_says_so_when_it_cannot_show_everything
+    _dim, point = dim_point
+    25.times { |i| HtuScalePlusPlus::Model::Favorites.upsert(nil, "f#{i}", 0, 10.0 + i) }
+    open_item('Del...', point)[:block].call
+    call = UI.inputbox_calls.last
+    assert_equal(ContextMenu::DEL_FIELDS, call[:prompts].size)
+    assert_includes(call[:title], '25')
+    assert_includes(call[:title], ContextMenu::DEL_FIELDS.to_s)
+  end
+
+  # With the dialog withdrawn this menu is the only surface the store has, so a
+  # row that did not fit would be a row the user could never see or delete
+  # again. Past MENU_INLINE the shape changes; the reach does not.
+  def test_every_favourite_stays_reachable_however_many_there_are
+    _dim, point = dim_point
+    20.times { |i| HtuScalePlusPlus::Model::Favorites.upsert(nil, "f#{i}", 0, 10.0 + i) }
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    labels = HtuScalePlusPlus::Model::Favorites.rows.map(&:label)
+    refute_includes(menu.titles, labels.first, 'twenty rows were poured into the top level')
+    sub = menu.submenus['Favourite sizes']
+    refute_nil(sub, 'the overflow submenu is missing')
+    assert_equal(20, sub.items.size)
+  end
+
+  # dim_text_size lost its only surface at D85 and this is where it came back.
+  def test_text_size_is_a_live_radio_on_the_dimension_menu
+    _dim, point = dim_point
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    sub = menu.submenus['Text size']
+    refute_nil(sub)
+    assert_equal(%w[Small Medium Large], sub.items.map { |i| i[:title] })
+
+    Settings.dim_text_size = 'large'
+    assert_equal(MF_CHECKED, sub.validations[3].call)
+    assert_equal(MF_UNCHECKED, sub.validations[1].call)
+    sub.items.first[:block].call
+    assert_equal('small', Settings.dim_text_size)
+  end
+
+  # D97. A right-click on a number is about THAT NUMBER. The object's own
+  # actions — axis lock, origin mode, reset — are one click away in any
+  # direction, and a menu that answered both questions answered neither first.
+  def test_a_click_on_a_number_shows_the_number_and_nothing_else
+    _dim, point = dim_point
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, point)
+    refute_includes(menu.titles, Actions[:axis_x].label)
+    refute_includes(menu.titles, Actions[:reset].label)
+    refute_includes(menu.titles, Actions[:toggle_snap].label)
+    assert(menu.submenus.key?('Text size'))
+    refute(menu.items.first[:separator], 'a menu must not open with a rule')
+  end
+
+  # ...and a click anywhere else is still the object's menu, unchanged.
+  def test_a_click_off_the_numbers_is_still_the_ordinary_menu
+    _dim, _point = dim_point
+    menu = UI::Menu.new('context')
+    ContextMenu.build(menu, @session, [1.0, 1.0])
+    assert_includes(menu.titles, Actions[:axis_x].label)
+    refute(menu.submenus.key?('Text size'), 'the label menu leaked onto the object menu')
   end
 
   def test_a_context_item_runs_its_action

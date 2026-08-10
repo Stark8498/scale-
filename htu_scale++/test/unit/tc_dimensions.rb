@@ -113,17 +113,43 @@ class TcDimensions < Minitest::Test
     assert_equal(HtuScalePlusPlus::Units.format_dimension(10.0, session.model), dims[0].label)
   end
 
-  # The product reference writes "981 mm" even when SketchUp's model setting
-  # suppresses unit marks.  A dimension without its unit is ambiguous in a
-  # screenshot and does not match the reference drawing.
-  def test_a_dimension_label_keeps_the_current_unit_when_sketchup_suppresses_it
+  # A viewport dimension is the number alone (D86). SketchUp's own formatter
+  # appends "mm" on any model that has not suppressed units, so this only
+  # passes if we actively STRIP it — refraining from adding one is not
+  # enough, and that is exactly what D80 got wrong.
+  def test_a_metric_dimension_label_is_the_number_with_no_unit
     mm = 1.0 / 25.4
     session = build_session(:max => [981.0 * mm, 975.0 * mm, 1365.0 * mm])
     session.model.options['UnitsOptions']['LengthUnit'] = 2
-    HtuTest.length_format = ->(inches) { (inches * 25.4).round.to_s }
+    HtuTest.length_format = ->(inches) { "#{(inches * 25.4).round} mm" }
 
-    labels = build(session).map(&:label)
-    assert_equal(['981 mm', '975 mm', '1365 mm'], labels)
+    assert_equal(['981', '975', '1365'], build(session).map(&:label))
+  end
+
+  # Imperial marks are structural. `2' 6\"` without them is `2 6`, which is
+  # not a shorter label but a false one.
+  # DECIMAL INCHES, not feet-and-inches, and that detail is the whole test. A
+  # `2' 6"` label ENDS in `"` while the model's declared unit is `'`, so the
+  # strip regex misses it either way — the first draft of this test used that
+  # shape and passed with the guard deleted, gating nothing. `31.5"` is the
+  # case where the trailing mark and the declared unit are the same character,
+  # which is where the guard is the only thing between a length and a lie.
+  def test_a_decimal_inch_dimension_keeps_its_inch_mark
+    session = build_session(:max => [31.5, 18.0, 6.25])
+    session.model.options['UnitsOptions']['LengthUnit'] = 0
+    HtuTest.length_format = ->(inches) { format('%g"', inches) }
+
+    assert_equal(['31.5"', '18"', '6.25"'], build(session).map(&:label))
+  end
+
+  # And the feet-and-inches shape, kept for the different reason that what
+  # trails it is not the declared unit at all.
+  def test_a_feet_and_inches_dimension_keeps_both_marks
+    session = build_session(:max => [30.0, 18.0, 6.0])
+    session.model.options['UnitsOptions']['LengthUnit'] = 1
+    HtuTest.length_format = ->(inches) { "#{(inches / 12.0).floor}' #{(inches % 12).round}\"" }
+
+    assert_equal(["2' 6\"", "1' 6\"", "0' 6\""], build(session).map(&:label))
   end
 
   # The dimension must read what the object measures RIGHT NOW. Reading the
@@ -134,11 +160,17 @@ class TcDimensions < Minitest::Test
     assert_in_delta(30.0, build(session)[0].length_in)
   end
 
+  # The offset is DERIVED PER LABEL since D91, so the expected distance comes
+  # from this dimension's own measured text rather than from a constant.
+  def offset_of(dim, fan = 0.0)
+    Metrics.dim_offset(dim.text_asc + dim.text_desc, fan)
+  end
+
   def test_the_shaft_is_offset_from_the_edge_it_measures
     dims = build(build_session)
     dims.each do |d|
       # ext_a runs from the true corner out past the shaft.
-      assert_in_delta(Metrics::DIM_OFFSET + Metrics::DIM_EXT_OVERSHOOT,
+      assert_in_delta(offset_of(d) + Metrics::DIM_EXT_OVERSHOOT,
                       Math.sqrt(((d.ext_a_lp[2] - d.ext_a_lp[0])**2) +
                                 ((d.ext_a_lp[3] - d.ext_a_lp[1])**2)))
     end
@@ -147,8 +179,8 @@ class TcDimensions < Minitest::Test
   def test_the_shaft_endpoints_sit_on_the_extension_lines
     dims = build(build_session)
     dims.each do |d|
-      # The shaft end is DIM_OFFSET along the same direction the extension runs.
-      t = Metrics::DIM_OFFSET / (Metrics::DIM_OFFSET + Metrics::DIM_EXT_OVERSHOOT)
+      # The shaft end is one offset along the direction the extension runs.
+      t = offset_of(d) / (offset_of(d) + Metrics::DIM_EXT_OVERSHOOT)
       assert_in_delta(d.ext_a_lp[0] + ((d.ext_a_lp[2] - d.ext_a_lp[0]) * t), d.a_lp[0], 1.0e-6)
       assert_in_delta(d.ext_a_lp[1] + ((d.ext_a_lp[3] - d.ext_a_lp[1]) * t), d.a_lp[1], 1.0e-6)
     end
@@ -416,7 +448,7 @@ class TcDimensions < Minitest::Test
     assert_equal(2, checked, 'both ground dimensions must be present to be checked')
   end
 
-  # DIM_OFFSET is a clickability guarantee (D76), not decoration: the label must
+  # The offset is a clickability guarantee (D76), not decoration: the label must
   # clear the handle ring. A constant WORLD offset shrinks on screen at the far
   # end, so the reach is taken from whichever end buys the fewest pixels.
   def test_a_ground_shaft_clears_the_handle_ring_at_both_ends_under_perspective
@@ -432,7 +464,7 @@ class TcDimensions < Minitest::Test
 
       [[d.ext_a_lp, d.a_lp], [d.ext_b_lp, d.b_lp]].each do |ext, shaft|
         gap = HtuScalePlusPlus::Geo::Vec2.len(shaft[0] - ext[0], shaft[1] - ext[1])
-        assert_operator(gap, :>=, Metrics::DIM_OFFSET - 1.0e-6,
+        assert_operator(gap, :>=, offset_of(d) - 1.0e-6,
                         "axis #{d.axis} sits #{gap} LP from the box, inside the handle ring")
       end
     end
@@ -531,12 +563,14 @@ class TcDimensions < Minitest::Test
     assert_operator(width, :>=, Metrics::DIM_HIT_MIN_W)
   end
 
-  def test_the_active_box_wraps_the_text_with_padding
+  # The PLATE, tight to the ink. ACTIVE_BOX_PAD is a hit-target padding and
+  # the two stopped sharing a constant in D88 because they want opposite things.
+  def test_the_plate_wraps_the_text_tightly
     session = build_session
     d = build(session).first
     width = Math.sqrt(((d.box_quad_lp[1][0] - d.box_quad_lp[0][0])**2) +
                       ((d.box_quad_lp[1][1] - d.box_quad_lp[0][1])**2))
-    assert_in_delta(d.text_w + (Metrics::ACTIVE_BOX_PAD * 2.0), width)
+    assert_in_delta(d.text_w + (Metrics::LABEL_PLATE_PAD * 2.0), width)
   end
 
   def test_the_active_flag_follows_the_armed_axis
@@ -607,10 +641,64 @@ class TcDimensions < Minitest::Test
     canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
     @view.reset_calls!
     Dimensions.paint_lines(canvas, dims)
-    # One batched extension pass (halo + colour), then per axis a shaft
-    # (halo + colour) and one arrowhead batch: 2 + 3 * 3.
-    assert_equal(11, @view.draws.size)
+    # Per axis: witness lines, shaft halo, shaft colour. Eleven before D89 —
+    # the arrowhead batch is gone and the witness lines no longer take a
+    # shared pass of their own.
+    assert_equal(9, @view.draws.size)
     assert(@view.drawn_coordinates.all?(&:finite?))
+  end
+
+  # No arrowheads (D89). They were the only GL_TRIANGLES in layer 40, so their
+  # absence is the thing to assert — a returning arrowhead is a triangle batch.
+  def test_the_dimension_lines_are_all_strokes_and_no_arrowheads
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Dimensions.paint_lines(canvas, build(build_session))
+    assert(@view.draws.all? { |c| c.mode == GL_LINES }, 'something is drawing triangles again')
+    refute(HtuScalePlusPlus::Render::Prims.respond_to?(:arrow_tris),
+           'arrow_tris is back; it was deleted, not disabled')
+  end
+
+  # The witness lines carry the axis colour, so a dimension reads as ONE object
+  # rather than a coloured bar with grey whiskers.
+  def test_the_witness_lines_are_drawn_in_the_axis_colour
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    dims = build(build_session)
+    Dimensions.paint_lines(canvas, dims)
+    colours = @view.draws.map { |c| c.color.to_a }
+    dims.each do |d|
+      wanted = HtuScalePlusPlus::Palette.axis(d.axis,
+                                              :alpha => HtuScalePlusPlus::Palette::ALPHA[:dim_inactive])
+      assert_equal(2, colours.count(wanted.to_a), "axis #{d.axis}: witness line and shaft")
+    end
+    refute_includes(colours, HtuScalePlusPlus::Palette.color(:leader, :alpha => 190).to_a,
+                    'the grey leader colour is back on the witness lines')
+  end
+
+  # The drawn shaft runs PAST each witness line so the two cross in a tick.
+  # `a_lp` and `b_lp` must not move with it — they are where the object ends,
+  # and the whole measurement is read off them.
+  def test_the_shaft_stroke_overshoots_but_the_measured_endpoints_do_not
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    d = build(build_session).first
+    Dimensions.paint_lines(canvas, [d])
+    stroke = @view.draws.last.points
+    span = HtuScalePlusPlus::Geo::Vec2.len(stroke[1].x - stroke[0].x, stroke[1].y - stroke[0].y)
+    measured = HtuScalePlusPlus::Geo::Vec2.len(d.b_lp[0] - d.a_lp[0], d.b_lp[1] - d.a_lp[1])
+    # The first two assertions are constant-FREE on purpose. Written only as
+    # `span == measured + 2 * DIM_TICK_OVER`, this test agrees with itself when
+    # the constant is zero: both sides collapse to `measured` and the tick
+    # silently stops existing while the suite stays green. Proved by tripping —
+    # that is exactly what happened on the first run.
+    assert_operator(span, :>, measured, 'the shaft does not overshoot at all')
+    assert_operator(Metrics::DIM_TICK_OVER, :>, 0.0, 'the tick overshoot was zeroed')
+    assert_in_delta(measured + (2.0 * Metrics::DIM_TICK_OVER), span, 1.0e-6)
+    # And the witness line still ends past the shaft, from the other side.
+    assert_in_delta(Metrics.dim_offset(d.text_asc + d.text_desc) + Metrics::DIM_EXT_OVERSHOOT,
+                    HtuScalePlusPlus::Geo::Vec2.len(d.ext_a_lp[2] - d.ext_a_lp[0],
+                                                    d.ext_a_lp[3] - d.ext_a_lp[1]), 1.0e-6)
   end
 
   def test_each_axis_is_drawn_in_its_own_colour
@@ -643,6 +731,12 @@ class TcDimensions < Minitest::Test
 
   # The glyphs have to land inside the box Layout reserved for them, or the
   # active-dimension highlight frames thin air.
+  #
+  # The FIRST draw call is the opaque plate under the number (D87), which is
+  # deliberately wider than the text by ACTIVE_BOX_PAD on each side. Measuring
+  # it along with the glyphs is what this test did on the first run after D87,
+  # and it reported the label as 7 LP wider than it had been measured to be —
+  # a true statement about the wrong pass.
   def test_the_drawn_glyphs_fit_the_measured_box
     session = build_session
     size = Metrics.text_size('medium')
@@ -650,14 +744,141 @@ class TcDimensions < Minitest::Test
     canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
     @view.reset_calls!
     Dimensions.paint_text(canvas, [dims.first], size)
-    xs = @view.drawn_coordinates.each_slice(2).map(&:first)
-    ys = @view.drawn_coordinates.each_slice(2).map(&:last)
+    _plate, *glyph_calls = @view.draws
+    coords = glyph_calls.flat_map { |c| c.points.flat_map { |p| [p.x, p.y] } }
+    xs = coords.each_slice(2).map(&:first)
+    ys = coords.each_slice(2).map(&:last)
     d = dims.first
     m = HtuScalePlusPlus::Render::Text::Renderer.measure(d.label, size)
     assert_in_delta(d.mid_lp[0], (xs.min + xs.max) * 0.5, 1.0, 'not centred on the label point')
     assert_in_delta(d.mid_lp[1], (ys.min + ys.max) * 0.5, m[:asc], 'baseline is off')
     assert_operator(xs.max - xs.min, :<=, m[:w] + 1.0, 'wider than it was measured to be')
     assert_operator(xs.max - xs.min, :>, m[:w] * 0.5, 'the ink collapsed')
+  end
+
+  # The plate exists to give the number a ground now that it sits over the
+  # object (D87). A plate that does not cover its own glyphs is worse than none:
+  # it draws a white slab and leaves the digits hanging off it.
+  # ALL THREE SIZES. The first version of this test measured at 'medium' while
+  # the layout had built at the shipping default, and reported a glyph 0.057 LP
+  # outside its plate — a real symptom of a mismatch that existed only inside
+  # the test. `Hud` passes `layout.text_size`, the same value the layout
+  # measured with, so production cannot have that gap; pinning the size here
+  # keeps the test honest about that instead of depending on the default.
+  def test_the_plate_covers_every_glyph_it_sits_under
+    %w[small medium large].each do |token|
+      HtuScalePlusPlus::Settings.dim_text_size = token
+      session = build_session
+      dims = build(session)
+      canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+      @view.reset_calls!
+      Dimensions.paint_text(canvas, [dims.first], Metrics.text_size(token))
+      plate, *glyph_calls = @view.draws
+      px = plate.points.map(&:x)
+      py = plate.points.map(&:y)
+      glyph_calls.flat_map(&:points).each do |p|
+        assert_operator(p.x, :>=, px.min - 1.0e-6, "#{token}: glyph off the left of its plate")
+        assert_operator(p.x, :<=, px.max + 1.0e-6, "#{token}: glyph off the right of its plate")
+        assert_operator(p.y, :>=, py.min - 1.0e-6, "#{token}: glyph above its plate")
+        assert_operator(p.y, :<=, py.max + 1.0e-6, "#{token}: glyph below its plate")
+      end
+    end
+  end
+
+  # The plate hangs INSIDE the shaft and must not climb over it, at any size —
+  # an opaque plate on top of the line it labels erases the dimension.
+  def test_the_plate_never_covers_the_shaft_it_hangs_from
+    %w[small medium large].each do |token|
+      HtuScalePlusPlus::Settings.dim_text_size = token
+      session = build_session
+      build(session).each do |d|
+        # PERPENDICULAR distance to the shaft LINE, not distance to its
+        # midpoint. The first version of this test measured the latter, which
+        # is dominated by half the label's width (~15 LP) and can never reach
+        # the threshold — it passed with the fix reverted, gating nothing.
+        n = [-d.dir_lp[1], d.dir_lp[0]]
+        nearest = d.box_quad_lp.map do |c|
+          (((c[0] - d.a_lp[0]) * n[0]) + ((c[1] - d.a_lp[1]) * n[1])).abs
+        end.min
+        assert_operator(nearest, :>=, Metrics::DIM_LABEL_CLEAR - 1.0e-6,
+                        "#{token} axis #{d.axis}: plate is #{nearest} LP from the shaft")
+      end
+    end
+  end
+
+  # And the plate has to be OPAQUE. A translucent one over a dark face is a
+  # grey smear with a number somewhere in it.
+  def test_the_plate_is_opaque
+    session = build_session
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Dimensions.paint_text(canvas, build(session), Metrics.text_size('medium'))
+    assert_equal(255, @view.draws.first.color.alpha)
+  end
+
+  # ------------------------------------------------- the hover box (D105)
+
+  # THE WIRE, gated on its own: `hover_id` is a registry id and `hovered` is a
+  # field on a placement, and one line joins them. Every wire like it in this
+  # extension has been shipped broken at least once, because neither side's
+  # tests can see it.
+  def test_only_the_pointed_at_number_is_marked
+    session = build_session
+    session.hover_id = :dim1
+    dims = build(session)
+    assert_equal([false, true, false], dims.map(&:hovered))
+  end
+
+  def test_pointing_at_a_handle_marks_no_number
+    session = build_session
+    session.hover_id = :c0
+    assert_equal([false, false, false], build(session).map(&:hovered))
+  end
+
+  # The box IS the hit target, corner for corner. A frame drawn tight to the ink
+  # would be smaller than the region that responds on any short label, and the
+  # user would learn to aim at a rectangle that is not the one that works.
+  def test_the_box_is_exactly_what_can_be_clicked
+    session = build_session
+    session.hover_id = :dim0
+    dims = build(session)
+    d = dims.first
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Dimensions.paint_text(canvas, dims, Metrics.text_size('medium'))
+
+    box = @view.draws.find { |c| c.width == Metrics::DIM_HOVER_BOX_W }
+    refute_nil(box, 'the pointed-at number got no box')
+    assert_equal(GL_LINES, box.mode)
+    assert_equal(8, box.points.size, 'four sides, one batch')
+    corners = d.hit_quad_lp.flatten.map { |v| v.round(6) }
+    drawn = box.points.map { |pt| [pt.x.round(6), pt.y.round(6)] }.flatten
+    corners.each_slice(2) do |x, y|
+      assert_includes(drawn.each_slice(2).to_a, [x, y], 'the box is not the hit quad')
+    end
+    assert_equal(HtuScalePlusPlus::Palette.axis(0).to_a, box.color.to_a,
+                 'the box must name the axis it belongs to')
+  end
+
+  def test_an_unhovered_set_gets_no_box
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Dimensions.paint_text(canvas, build(build_session), Metrics.text_size('medium'))
+    assert_empty(@view.draws.select { |c| c.width == Metrics::DIM_HOVER_BOX_W },
+                 'a box appeared with nothing hovered')
+  end
+
+  # The number must not move, resize or change colour under the pointer. A
+  # label that redraws itself as you reach for it is a label you cannot read
+  # while aiming at it — and it would also mean the hit region moved.
+  def test_the_number_itself_does_not_change_under_the_pointer
+    session = build_session
+    plain = build(session).first
+    session.hover_id = :dim0
+    hovered = build(session).first
+    assert_equal(plain.mid_lp, hovered.mid_lp)
+    assert_equal(plain.text_w, hovered.text_w)
+    assert_equal(plain.hit_quad_lp, hovered.hit_quad_lp)
   end
 
   def test_painting_nothing_is_not_an_error

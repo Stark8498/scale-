@@ -173,7 +173,7 @@ class TcOverlay < Minitest::Test
     session, model = build_session
     session.tool_state = :none
     view = paint(session, model)
-    assert_equal(2, view.draws.size, 'halo pass and colour pass, and no more')
+    assert_equal(1, view.draws.size, 'one batched silhouette call, and no more')
     assert(view.draws.all? { |c| c.mode == GL_LINES })
   end
 

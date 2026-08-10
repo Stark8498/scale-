@@ -115,105 +115,59 @@ class TcSnapping < Minitest::Test
     assert_in_delta(1.0, Snapping.apply(1.234, session))
   end
 
-  # ---------------------------------------------------------------- the ticks
-
-  def test_no_ticks_while_snapping_is_off
-    Settings.snap_enabled = false
-    s = session
-    assert_empty(Snapping.ticks(0, s))
-    assert_nil(Snapping.tick_table(s), 'nil, not empty — the renderer must tell them apart')
+  # THE RULER WENT AT D102, and with it `ticks`, `tick_table`,
+  # `Session#snap_ticks`, `Parts::SnapTicks` and three Metrics constants. What
+  # is left is the arithmetic, which is what snapping actually is.
+  #
+  # Asserted as an absence at the level that matters: not "the file is gone",
+  # but "no part of the extension can produce a tick position or a segment to
+  # draw one with".
+  def test_there_is_no_ruler_left_to_draw
+    refute(Snapping.respond_to?(:ticks), 'Snapping.ticks is back')
+    refute(Snapping.respond_to?(:tick_table), 'Snapping.tick_table is back')
+    refute(HtuScalePlusPlus::Render::Parts.const_defined?(:SnapTicks),
+           'Parts::SnapTicks is back')
+    refute(session.respond_to?(:snap_ticks), 'Session#snap_ticks is back')
+    refute(HtuScalePlusPlus::Render::Layout.instance_methods.include?(:snap_segments),
+           'Layout#snap_segments is back')
+    %i[SNAP_TICK_W SNAP_TICK_MINOR SNAP_TICK_MAJOR].each do |name|
+      refute(HtuScalePlusPlus::Metrics.const_defined?(name), "Metrics::#{name} is back")
+    end
   end
 
-  def test_the_ticks_are_the_increment_grid_along_the_axis
+  # And snapping itself still works, which is the whole point of deleting only
+  # the ruler: a drag still lands on the grid, it is simply not drawn.
+  def test_snapping_still_snaps_without_a_ruler
     Settings.snap_enabled = true
     Settings.snap_increment = 2.0
-    values = Snapping.ticks(0, session) # the X span is 10"
-    assert_equal([0.0, 2.0, 4.0, 6.0, 8.0, 10.0], values)
+    assert_in_delta(4.0, Snapping.apply(4.4, session))
+    assert_in_delta(10.0, Snapping.apply(9.6, session))
   end
 
-  def test_the_ticks_stop_at_the_end_of_the_object
-    Settings.snap_enabled = true
-    Settings.snap_increment = 3.0
-    assert_equal([0.0, 3.0, 6.0, 9.0], Snapping.ticks(0, session))
-  end
-
-  # At a millimetre grid on a wall-sized object this is 25 000 segments
-  # composited into a grey smear that hides the shaft it annotates.
-  def test_an_absurd_tick_count_is_refused_outright
-    Settings.snap_enabled = true
-    Settings.snap_increment = MM
-    assert_empty(Snapping.ticks(0, session(box(:max => [1000, 4, 2]))),
-                 "cap is #{Snapping::TICK_CAP}")
-  end
-
-  def test_a_flat_axis_has_no_grid
-    Settings.snap_enabled = true
-    Settings.snap_increment = 1.0
-    assert_empty(Snapping.ticks(2, session(box(:max => [10, 4, 0]))))
-  end
-
-  def test_the_table_covers_all_three_axes
-    Settings.snap_enabled = true
-    Settings.snap_increment = 1.0
-    table = Snapping.tick_table(session)
-    assert_equal([0, 1, 2], table.keys)
-    assert_equal(11, table[0].size)
-  end
-
-  # layout_input is built on EVERY frame, not only the ones that rebuild, so a
-  # 400-tick grid recomputed there is twelve hundred Floats a frame describing
-  # numbers that did not change.
-  def test_the_grid_is_memoised_until_something_invalidates
-    Settings.snap_enabled = true
-    Settings.snap_increment = 1.0
+  # THE USER-VISIBLE CLAIM, painted: turning snapping on adds NOTHING to the
+  # screen. Asserted as a difference rather than as a shape, because my first
+  # attempt guessed that "a big GL_LINES batch is a ruler" and caught the
+  # dimension text's halo pass — 234 points of glyph outline — instead.
+  #
+  # A count that does not move cannot be fooled by what the batches contain.
+  def test_turning_snapping_on_changes_nothing_on_screen
     s = session
-    first = s.snap_ticks
-    assert_same(first, s.snap_ticks, 'recomputed for an unchanged frame')
+    Settings.reference_dims_enabled = false
 
-    s.invalidate(:target)
-    refute_same(first, s.snap_ticks, 'a scale must move the grid')
-    assert_equal(first, s.snap_ticks)
-  end
-
-  def test_switching_snapping_off_clears_the_grid
-    Settings.snap_enabled = true
-    Settings.snap_increment = 1.0
-    s = session
-    refute_nil(s.snap_ticks)
     Settings.snap_enabled = false
     s.invalidate(:settings)
-    assert_nil(s.snap_ticks)
-  end
+    @view.reset_calls!
+    HtuScalePlusPlus::Render::Hud.draw(s, @view, :active)
+    off = @view.draws.map { |c| [c.mode, c.points.size] }
+    refute_empty(off, 'nothing was painted, so this gate saw nothing')
 
-  # --------------------------------------------------------- drawn ticks
-
-  def test_ticks_are_one_batched_call_and_every_fifth_is_longer
     Settings.snap_enabled = true
     Settings.snap_increment = 1.0
-    s = session
-    s.layout.ensure!(@view, s.layout_input)
-    segments = s.layout.snap_segments
-    refute_empty(segments)
-    assert_equal(0, segments.size % 4, 'GL_LINES pairs')
-
-    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    s.invalidate(:settings)
     @view.reset_calls!
-    HtuScalePlusPlus::Render::Parts::SnapTicks.paint(canvas, segments)
-    assert_equal(1, @view.draws.size)
-    assert(@view.drawn_coordinates.all?(&:finite?))
-  end
-
-  # Below a few pixels apart there is no grid you could aim at, so drawing one
-  # is a lie told in grey.
-  def test_ticks_closer_than_the_eye_can_separate_are_dropped
-    Settings.snap_enabled = true
-    Settings.snap_increment = 0.02 # 10" span -> 500 ticks along ~100 px
-    s = session
-    dense = HtuScalePlusPlus::Render::Parts::SnapTicks.build(
-      s.layout.tap { |l| l.ensure!(@view, s.layout_input) }.dims,
-      { 0 => (0..500).map { |i| i * 0.02 }, 1 => [], 2 => [] }
-    )
-    assert_empty(dense)
+    HtuScalePlusPlus::Render::Hud.draw(s, @view, :active)
+    assert_equal(off, @view.draws.map { |c| [c.mode, c.points.size] },
+                 'snapping put something back on the screen')
   end
 
   # --------------------------------------------------------------- parent fit

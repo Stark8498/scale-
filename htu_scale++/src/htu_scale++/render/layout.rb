@@ -22,7 +22,11 @@ module HtuScalePlusPlus
         :target, :machine_state, :hover_id, :active_dim, :dragging_handle_id,
         :cursor_lp, :axis_lock, :origin_mode, :show_dimensions,
         :handles_visible, :handle_set, :text_size,
-        :tooltips_visible, :snap_ticks, :reference_values, :epoch,
+        # No `reference_values`: it existed to feed the ghost ticks and went
+        # with them (D104). The numbers still exist — Snapping reads them off
+        # Session directly — but nothing DRAWS them, and a field carried here
+        # that no part reads is exactly the illusion the note above warns about.
+        :tooltips_visible, :epoch,
         keyword_init: true
       )
 
@@ -37,7 +41,10 @@ module HtuScalePlusPlus
       DimPlacement = Struct.new(
         :axis, :length_in, :label, :a_lp, :b_lp, :ext_a_lp, :ext_b_lp,
         :mid_lp, :dir_lp, :flipped, :text_w, :text_asc, :text_desc,
-        :box_quad_lp, :hit_quad_lp, :active,
+        # `hovered` is the pointer being ON this number, `active` is the number
+        # being armed for typing. Two fields because they are two moments: the
+        # first is an offer, the second is a mode (D105).
+        :box_quad_lp, :hit_quad_lp, :active, :hovered,
         keyword_init: true
       )
 
@@ -60,8 +67,7 @@ module HtuScalePlusPlus
       # would let the two diverge for one frame after a settings change, which
       # is a label that does not fit its own box.
       attr_reader :registry, :handles, :dims, :silhouette_segments, :centroid_lp,
-                  :tooltip, :flip_state, :corners_lp, :text_size, :snap_segments,
-                  :ghosts
+                  :tooltip, :flip_state, :corners_lp, :text_size, :axes
 
       # @return [Boolean] whether this call actually rebuilt
       def ensure!(view, input)
@@ -108,8 +114,7 @@ module HtuScalePlusPlus
         @dims = []
         @tooltip = nil
         @silhouette_segments = []
-        @snap_segments = []
-        @ghosts = []
+        @axes = []
         @corners_lp = []
         @centroid_lp = nil
         @text_size = Metrics::TEXT_SIZE['medium']
@@ -129,10 +134,16 @@ module HtuScalePlusPlus
         @centroid_lp = silhouette[:centroid_lp]
 
         if input.handles_visible
-          @handles = Parts::Handles.build(target, input, projector, @registry, @centroid_lp)
+          @handles = Parts::Handles.build(target, input, projector, @registry)
+          # Tied to the handles, not drawn unconditionally: the triad's job is to
+          # say which handle drives which axis, and it points at the positive
+          # face handle to say it. With the handles off it is decoration on an
+          # outline the user asked to be bare.
+          @axes = Parts::Axes.build(target.box, projector, @handles, input.axis_lock)
         end
         if input.show_dimensions
-          @dims = Parts::Dimensions.build(target, input, projector, @flip_state, @centroid_lp)
+          @dims = Parts::Dimensions.build(target, input, projector, @flip_state, @centroid_lp,
+                                          Parts::Handles.fan_lp(@handles))
           # M5 lifts D45: the VCB now exists, so a click on a label means
           # something and the label becomes a hit region. z 50 — under the
           # handles, which sit at 60 and must win an overlap, because a
@@ -142,34 +153,15 @@ module HtuScalePlusPlus
             @registry.quad(:kind => :dim_label, :id => :"dim#{d.axis}", :payload => d,
                            :z => Parts::Dimensions::TEXT_Z, :pts => d.hit_quad_lp)
           end
-          @snap_segments = Parts::SnapTicks.build(@dims, input.snap_ticks)
-          # Ghosts hang off the dimension shafts, so they exist only when the
-          # dimensions do — there is nothing for a reference mark to annotate on
-          # a bare silhouette.
-          #
-          # AND ONLY WHILE THE USER IS AIMING (D75). Parts::ReferenceGhosts says
-          # in its own first line that it marks "the dimension shaft you are
-          # dragging", but this call built them on every idle frame, so a shaft
-          # sitting still wore fifteen graduations and nine numbers that answered
-          # a question nobody had asked yet. A mark you cannot act on is not
-          # information, it is noise on top of the measurement it is annotating.
-          @ghosts = Parts::ReferenceGhosts.build(@dims, input.reference_values, @text_size) if
-            aiming?(input)
         end
         @tooltip = build_tooltip(view, input)
         nil
       end
 
-      # The two moments a nearby object's size is actionable: a drag, where it
-      # is a snap candidate, and an armed dimension, where it is a number the
-      # user is about to type. Outside those two the answer is no.
-      #
-      # Read off Input rather than Settings, like everything else here — Layout
-      # is a pure function of (view, Input) and reading Settings would make the
-      # recording-canvas tests lie about what a frame contains.
-      def aiming?(input)
-        !input.dragging_handle_id.nil? || !input.active_dim.nil?
-      end
+      # `aiming?` lived here to decide when the ghost ticks came out (D75). The
+      # ticks are gone (D104) and it went with them: the two moments it named
+      # are still the two moments a nearby size matters, but they matter to the
+      # SNAP now, and the snap asks Session, not a frame.
 
       # The tooltip is built LAST, from the registry the rest of this pass has
       # just filled, so it describes what is actually there rather than what was
@@ -186,6 +178,9 @@ module HtuScalePlusPlus
       def frame_key(view, input)
         target = input.target
         [input.epoch,
+         # The lock decides WHICH handles exist (D94), so a frame that changed
+         # it must rebuild even when nothing else moved.
+         input.axis_lock,
          target && target.entity_id,
          target && target.xform_key,
          camera_key(view),

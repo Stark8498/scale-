@@ -1024,6 +1024,23 @@ module UI
       @panel_path
     end
 
+    # UI.inputbox(prompts, defaults, list, title) -> Array<String>, or false
+    # when the user cancels. Tests set `UI.inputbox_result` to choose; nil
+    # means "the user pressed OK without editing", which returns the defaults.
+    attr_accessor :inputbox_result
+
+    def inputbox(prompts, defaults = [], list = [], title = nil)
+      inputbox_calls << { :prompts => prompts, :defaults => defaults,
+                          :list => list, :title => title }
+      return defaults if @inputbox_result.nil?
+
+      @inputbox_result
+    end
+
+    def inputbox_calls
+      @inputbox_calls ||= []
+    end
+
     def messagebox(text, _type = nil)
       messageboxes << text
       1
@@ -1065,6 +1082,8 @@ module UI
       @toolbars = []
       @context_menu_handlers = []
       @messageboxes = []
+      @inputbox_calls = []
+      @inputbox_result = nil
       @panel_path = nil
       HtmlDialog.reset_test_state!
       @beeps = 0
@@ -1220,15 +1239,16 @@ module HtuTest
     model/snapping model/parent_fit model/reference_dims model/favorites
     model/favorites_csv
     render/prims render/canvas render/projector render/icons render/perf
-    render/repaint render/extents render/parts/silhouette
-    render/parts/reference_ghosts render/parts/handles
-    render/parts/dimensions render/parts/snap_ticks render/parts/tooltip
+    render/repaint render/extents render/axis_lock render/parts/silhouette render/parts/axes
+    render/parts/handles
+    render/parts/dimensions render/parts/tooltip
     render/layout render/hud
     interact/modifiers interact/cursors interact/machine interact/vcb
     interact/gesture interact/actions interact/context_menu interact/scale_tool
     interact/overlay_installer interact/scale_overlay
     dialogs/host dialogs/settings_dialog dialogs/favorites_dialog
-    app/session app/commands app/toolbar app/menus app/observers
+    dialogs/add_sizes_dialog
+    app/session app/commands app/menus app/observers
     app/model_binding app/boot
   ].freeze
 
@@ -1284,13 +1304,16 @@ module HtuTest
     HtuScalePlusPlus::Interact::Modifiers.forget!
     HtuScalePlusPlus::Interact::ContextMenu.forget!
     HtuScalePlusPlus::App::Commands.forget!
-    HtuScalePlusPlus::App::Toolbar.forget!
     HtuScalePlusPlus::App::Menus.forget!
     HtuScalePlusPlus::Session.reset_all!
     HtuScalePlusPlus::Interact::Actions.forget!
     HtuScalePlusPlus::Dialogs::Host.forget!
     HtuScalePlusPlus::App::ModelBinding.forget!
     HtuScalePlusPlus::Model::Favorites.forget!
+    # forget! drops the MEMO; the store is a file in the shared sandbox and
+    # outlives it. Without this, favourites accumulate across cases and a test
+    # that counts rows passes or fails by minitest's random seed.
+    HtuScalePlusPlus::JsonStore.delete(HtuScalePlusPlus::Model::Favorites::STORE)
     sandbox!
     true
   end

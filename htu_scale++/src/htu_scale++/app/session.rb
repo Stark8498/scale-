@@ -84,7 +84,6 @@ module HtuScalePlusPlus
       @degraded = {}
       @tooltip_deadline = nil
       @tooltip_id = nil
-      @snap_ticks = nil
       @snap_epoch = nil
       @reference_rows = nil
       @reference_dirty = true
@@ -209,34 +208,23 @@ module HtuScalePlusPlus
         :show_dimensions => Settings.show_dimensions,
         :handles_visible => Settings.handles_visible,
         :handle_set => Settings.handle_set,
+        # axis_lock IS copied, since D94: a lock collapses the handle set to the
+        # two handles that mean it, so the layout does depend on it. The
+        # PERSISTED value only — Interact::Modifiers overrides it for the
+        # duration of one drag, and a handle set that reshuffled while the user
+        # held Shift mid-gesture would move the grip out from under the cursor.
+        :axis_lock => Settings.axis_lock,
         :text_size => Metrics.text_size(Settings.dim_text_size),
-        :snap_ticks => snap_ticks,
         :tooltips_visible => tooltip_due?,
-        :reference_values => reference_values,
+        # reference_values is NOT copied any more (D104). Nothing on screen
+        # marks a nearby size; the drag still snaps to one, and Snapping reads
+        # `session.reference_values` for itself.
         :epoch => @epoch
-        # axis_lock and origin_mode are deliberately NOT copied here. Nothing
-        # the LAYOUT draws depends on them — Interact::Gesture reads them
-        # straight from Settings, because the modifier keys override them for
-        # the duration of one drag and the override must never be persisted.
+        # origin_mode is deliberately NOT copied here. Nothing the LAYOUT draws
+        # depends on it — Interact::Gesture reads it straight from Settings,
+        # because the modifier keys override it for the duration of one drag
+        # and the override must never be persisted.
       )
-    end
-
-    # The snap grid, memoised on the epoch.
-    #
-    # `layout_input` is built on EVERY frame, not only on the frames that
-    # rebuild, so anything expensive in it is per-frame garbage — and a 400-tick
-    # grid across three axes is twelve hundred Floats sixty times a second to
-    # describe numbers that did not change. Every reason the grid could move
-    # (a scale, a settings change, a new target) goes through #invalidate and
-    # therefore bumps the epoch, so the memo cannot go stale.
-    #
-    # nil, not an empty hash, when snapping is off: the renderer must be able
-    # to tell "no ticks on this axis" from "snapping is not on".
-    def snap_ticks
-      return @snap_ticks if @snap_epoch == @epoch
-
-      @snap_epoch = @epoch
-      @snap_ticks = Model::Snapping.tick_table(self)
     end
 
     # ------------------------------------------------------- reference dims
@@ -265,8 +253,8 @@ module HtuScalePlusPlus
     # Snap candidates and ghost ticks read the same numbers, so a mark the user
     # aims at is a mark the drag lands on.
     #
-    # Memoised alongside the rows for the same reason `snap_ticks` is memoised
-    # on the epoch: `layout_input` is built on EVERY frame, and sorting and
+    # Memoised on the epoch because `layout_input` is built on EVERY frame,
+    # and sorting and
     # de-duplicating two hundred Floats sixty times a second to arrive at the
     # same list is per-frame garbage describing numbers that did not change.
     def reference_values

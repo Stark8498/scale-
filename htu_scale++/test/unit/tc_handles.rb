@@ -16,7 +16,11 @@ class TcHandles < Minitest::Test
   def setup
     HtuTest.reset!
     HtuScalePlusPlus::Render::Repaint.reset!
-    @view = FakeView.new
+    # AXONOMETRIC BY DEFAULT since D100. The plain FakeView projection drops Z
+    # entirely, which is a legitimate camera — and one where the tool now
+    # correctly draws nine handles rather than twenty-six. A test that means
+    # "an ordinary 3D view" has to ask for one.
+    @view = FakeView.new.axonometric!
   end
 
   # ------------------------------------------------------------- fixtures
@@ -37,8 +41,23 @@ class TcHandles < Minitest::Test
   def build(session, registry = HitRegions.new)
     input = session.layout_input
     projector = HtuScalePlusPlus::Render::Projector.new(@view, session.target.to_world)
-    centroid = projector.centroid_lp(session.target.box)
-    Handles.build(session.target, input, projector, registry, centroid)
+    Handles.build(session.target, input, projector, registry)
+  end
+
+  # Everything projecting to one point. Since D100 this is a fully COLLAPSED
+  # object, not a fanned one: an object occupying a single pixel has one place
+  # for a handle, and it gets one.
+  def crowd!
+    @view.projection = ->(_point) { Geom::Point3d.new(800.0, 450.0, 0) }
+  end
+
+  # THE BAND, and the reason `separate!` is still alive after D100. A 1.2"
+  # slab projects its Z axis to 11.3 LP — just wide enough that the collapse
+  # leaves all twenty-six handles, and not wide enough that a face centre
+  # clears the corner beside it. This is the fixture for everything about
+  # fanning and leaders.
+  def band_session
+    build_session(:max => [40, 30, 1.2])
   end
 
   # ------------------------------------------------------------ enumeration
@@ -110,53 +129,205 @@ class TcHandles < Minitest::Test
     end
   end
 
+  # -------------------------------------------------- flat axes (D100)
+
+  # THE REPORTED DEFECT, as a number. A 848 x 1074 x 17 mm slab projects its Z
+  # axis to about 6 LP, and two handles need 11 to read as two. Twenty-six
+  # handles were drawn into nine places and the relaxation shoved them apart:
+  # stacks of squares, each with a dotted leader, none of them where it meant.
+  MM = 1 / 25.4
+
+  def slab_session(thickness_mm)
+    build_session(:max => [848 * MM, 1074 * MM, thickness_mm * MM])
+  end
+
+  def test_a_slab_too_thin_to_separate_its_handles_shows_one_per_place
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(slab_session(17))
+    assert_equal(9, items.size, 'the flat face has nine places, not twenty-six')
+    assert_equal(0, items.count { |h| h.anchor_lp != h.draw_lp },
+                 'nothing should need to fan once nothing overlaps')
+  end
+
+  # ...and the moment the axis IS wide enough, every handle comes back. The
+  # rule is the width of a handle, not a shape the code recognises.
+  def test_the_same_slab_thick_enough_keeps_the_whole_set
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    assert_equal(26, build(slab_session(100)).size)
+  end
+
+  def test_the_threshold_is_the_gap_two_handles_need
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    thin = build(slab_session(17))
+    thick = build(slab_session(100))
+    session = slab_session(17)
+    projector = HtuScalePlusPlus::Render::Projector.new(@view, session.target.to_world)
+    flat = Handles.flat_axes(session.target.box, projector)
+    assert_equal([2], flat, 'only the thin axis is flat')
+    assert_operator(thin.size, :<, thick.size)
+  end
+
+  # WHAT SURVIVES MATTERS. The centre of a flat slab holds both Z face handles
+  # and nothing else, so the survivor there is the only control that can change
+  # the thickness. Losing it would make a thin object permanently thin.
+  def test_the_flattened_axis_can_still_be_dragged
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(slab_session(17))
+    drivers = items.select { |h| Array(h.axes).include?(2) }
+    refute_empty(drivers, 'nothing left on screen can change the thickness')
+  end
+
+  # A corner drives three axes, an edge two, a face one. When several land on
+  # one place the most capable one is the one worth keeping.
+  def test_the_survivor_of_a_place_is_the_most_capable_handle
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(slab_session(17))
+    assert_equal(4, items.count { |h| h.role == :corner }, 'the four corners survive')
+    assert_equal(4, items.count { |h| h.role == :edge })
+    assert_equal(1, items.count { |h| h.role == :face }, 'only the centre is a face')
+  end
+
+  # Every id still resolves to the same geometry it always did — the collapse
+  # DROPS handles, it never renames or moves one.
+  def test_a_surviving_handle_is_unchanged_by_the_collapse
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session = slab_session(17)
+    kept = build(session).find { |h| h.id == :c0 }
+    refute_nil(kept)
+    projector = HtuScalePlusPlus::Render::Projector.new(@view, session.target.to_world)
+    assert_equal(projector.to_lp(session.target.box.corner_a(0, 0, 0)), kept.anchor_lp)
+  end
+
+  # An object the size of one pixel has one place. It keeps a CORNER, which
+  # drives all three axes, so it can still be scaled — it just cannot be
+  # scaled from six different anchors it has no room to show.
+  def test_an_object_the_size_of_a_pixel_keeps_one_handle_that_still_works
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session = build_session
+    crowd!
+    items = build(session)
+    assert_equal(1, items.size)
+    assert_equal(:corner, items.first.role)
+    assert_equal([0, 1, 2], Array(items.first.axes))
+  end
+
+  def test_an_unprojectable_axis_is_not_treated_as_flat
+    session = build_session
+    @view.projection = ->(_point) { nil }
+    projector = HtuScalePlusPlus::Render::Projector.new(@view, session.target.to_world)
+    assert_empty(Handles.flat_axes(session.target.box, projector),
+                 'a measurement we could not take is not a measurement of zero')
+  end
+
+  # ------------------------------------------------------ axis lock (D94)
+
+  # Under 'x' every handle scales X about the same fixed point, so twenty-six
+  # of them offer one behaviour twenty-six times. Two is the whole set.
+  def test_an_axis_lock_collapses_the_set_to_that_axis_two_face_handles
+    session = build_session
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    { 'x' => 0, 'y' => 1, 'z' => 2 }.each do |token, axis|
+      HtuScalePlusPlus::Settings.axis_lock = token
+      items = build(session)
+      assert_equal(2, items.size, "lock #{token} left #{items.size} handles")
+      assert_equal([:face], items.map(&:role).uniq)
+      assert_equal([[axis]], items.map { |h| Array(h.axes) }.uniq,
+                  "lock #{token} kept a handle that does not drive #{token}")
+      assert_equal([:"f#{axis}0", :"f#{axis}1"], items.map(&:id).sort)
+    end
+  end
+
+  # An OVERRIDE, not an intersection: 'corners' contains no face handle, and an
+  # intersection would leave an object with a lock and no way to drag it.
+  def test_a_lock_overrides_a_handle_set_that_has_no_face_handles
+    session = build_session
+    HtuScalePlusPlus::Settings.handle_set = 'corners'
+    HtuScalePlusPlus::Settings.axis_lock = 'y'
+    items = build(session)
+    assert_equal(2, items.size, 'the lock and the set intersected to nothing')
+    assert_equal(%i[f10 f11], items.map(&:id).sort)
+  end
+
+  # 'xyz' is uniform scaling, where the fixed point differs in all three
+  # coordinates — all twenty-six really are twenty-six distinct results. The
+  # rule is "show a handle when it does something no other handle does".
+  def test_free_and_uniform_keep_the_whole_set
+    session = build_session
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    %w[free xyz].each do |token|
+      HtuScalePlusPlus::Settings.axis_lock = token
+      assert_equal(26, build(session).size, "lock #{token} collapsed the set")
+    end
+  end
+
+  def test_only_the_surviving_handles_are_clickable_under_a_lock
+    session = build_session
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    HtuScalePlusPlus::Settings.axis_lock = 'z'
+    registry = HitRegions.new
+    items = build(session, registry)
+    assert_equal(2, items.size)
+    assert_equal(2, registry.size, 'a hidden handle is still grabbing clicks')
+  end
+
   # ------------------------------------------------------------- placement
 
-  def test_a_handle_is_displaced_a_fixed_number_of_pixels_from_its_anchor
-    session = build_session
-    build(session).each do |h|
-      distance = Math.sqrt(((h.draw_lp[0] - h.anchor_lp[0])**2) +
-                           ((h.draw_lp[1] - h.anchor_lp[1])**2))
-      # Relaxation can push a handle further, never nearer than the offset
-      # minus one relaxation step.
-      assert_operator(distance, :>, 1.0, "handle #{h.id} did not move")
+  # D90, AND THE POINT OF IT: a handle that has room is drawn ON the corner,
+  # edge midpoint or face centre it means. It used to be displaced 34 LP
+  # radially, always, which turned an ordinary box into a rosette of dots.
+  def test_a_handle_with_room_sits_exactly_on_its_anchor
+    @view.axonometric!
+    session = build_session(:max => [40, 30, 20])
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(session)
+    assert_equal(26, items.size)
+    items.each do |h|
+      assert_equal(h.anchor_lp, h.draw_lp, "handle #{h.id} left its anchor")
     end
   end
 
-  def test_the_displacement_is_radially_outward
-    session = build_session
-    projector = HtuScalePlusPlus::Render::Projector.new(@view, session.target.to_world)
-    centroid = projector.centroid_lp(session.target.box)
-    HtuScalePlusPlus::Settings.handle_set = 'corners'
-    build(session).each do |h|
-      anchor_r = Math.sqrt(((h.anchor_lp[0] - centroid[0])**2) +
-                           ((h.anchor_lp[1] - centroid[1])**2))
-      draw_r = Math.sqrt(((h.draw_lp[0] - centroid[0])**2) +
-                         ((h.draw_lp[1] - centroid[1])**2))
-      assert_operator(draw_r, :>, anchor_r, "handle #{h.id} moved inward")
-    end
-  end
-
-  # Zoom independence is the whole point: the same pixel offset at every scale
-  # is what keeps a 0.01" panel's handles separable.
-  def test_the_offset_does_not_change_with_zoom
-    close = displacement_of(build_session(:max => [10, 4, 2]))
-    far = displacement_of(build_session(:max => [1000, 400, 200]))
-    assert_in_delta(close, far, 0.5)
-  end
-
-  def displacement_of(session)
-    HtuScalePlusPlus::Settings.handle_set = 'corners'
+  # ...and mutating the drawn position must not drag the anchor with it. They
+  # start out equal, and `separate!` writes into draw_lp in place.
+  def test_the_drawn_position_is_not_the_same_array_as_the_anchor
+    @view.axonometric!
+    session = build_session(:max => [40, 30, 20])
     h = build(session).first
-    Math.sqrt(((h.draw_lp[0] - h.anchor_lp[0])**2) + ((h.draw_lp[1] - h.anchor_lp[1])**2))
+    before = h.anchor_lp.dup
+    h.draw_lp[0] += 100.0
+    assert_equal(before, h.anchor_lp)
   end
 
-  # RISK #5. A handle projecting ONTO the centroid has no radial direction;
-  # normalising a zero vector yields NaN, and one NaN reaching draw2d raises
-  # every frame and trips the breaker that draws EVERYTHING.
+  # The cure for thin objects is still there, applied where it is needed. A
+  # 0.01" panel projects its handles into a cluster a few pixels across, and
+  # eight overlapping grab targets are one grab target.
+  def test_a_crowded_handle_still_moves_off_its_anchor
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(band_session)
+    assert_equal(26, items.size, 'the band must keep the whole set to be a real gate')
+    moved = items.count { |h| h.anchor_lp != h.draw_lp }
+    assert_operator(moved, :>, 20, 'the crowd has to fan out')
+  end
+
+  # HANDLE_REACH is what DIM_OFFSET is derived from, so a handle that escapes it
+  # walks into the dimension labels and makes feature #5 unclickable. Before D90
+  # nothing bounded the relaxation at all.
+  def test_no_handle_escapes_the_fan_limit
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    build(band_session).each do |h|
+      d = Math.sqrt(((h.draw_lp[0] - h.anchor_lp[0])**2) +
+                    ((h.draw_lp[1] - h.anchor_lp[1])**2))
+      assert_operator(d, :<=, Metrics::HANDLE_FAN_MAX + 1.0e-6,
+                      "handle #{h.id} is #{d.round(2)} LP from what it means")
+    end
+  end
+
+  # RISK #5. Every handle projecting onto ONE point used to leave the radial
+  # vector at zero length; normalising it yields NaN, and one NaN reaching
+  # draw2d raises every frame and trips the breaker that draws EVERYTHING.
+  # There is no radial vector any more — this holds the line anyway.
   def test_a_handle_on_the_centroid_produces_no_nan
     session = build_session
-    @view.projection = ->(_point) { Geom::Point3d.new(800.0, 450.0, 0) }
+    crowd!
     items = build(session)
     refute_empty(items)
     items.each do |h|
@@ -164,14 +335,11 @@ class TcHandles < Minitest::Test
     end
   end
 
-  # RISK #5, the other half: radial displacement alone does NOT separate
-  # handles that project to nearly the same point, because they share a radial
-  # direction and move together. That is Top/Front/Side view.
+  # RISK #5, the other half: handles that project to nearly the same point have
+  # to end up separable. That is Top/Front/Side view, which is where users live.
   def test_coincident_handles_end_up_separable
-    session = build_session
-    @view.projection = ->(_point) { Geom::Point3d.new(800.0, 450.0, 0) }
-    HtuScalePlusPlus::Settings.handle_set = 'corners'
-    items = build(session)
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(band_session)
     pairs = items.combination(2).map do |a, b|
       Math.sqrt(((a.draw_lp[0] - b.draw_lp[0])**2) + ((a.draw_lp[1] - b.draw_lp[1])**2))
     end
@@ -218,10 +386,13 @@ class TcHandles < Minitest::Test
   # target in the top-left corner of the viewport is worse than a missing one.
   def test_an_unprojectable_handle_registers_no_hit_region
     session = build_session
+    # Z is kept in the projection on purpose: without it the box is flat on
+    # screen and D100 collapses the corners before this test can drop them.
     @view.projection = lambda do |point|
       next nil if point[0] > 5.0
 
-      Geom::Point3d.new((point[0] * 10.0) + 800.0, (point[1] * -10.0) + 450.0, 0)
+      Geom::Point3d.new((point[0] * 10.0) + 800.0,
+                        (point[1] * -10.0) - (point[2] * 8.0) + 450.0, 0)
     end
     HtuScalePlusPlus::Settings.handle_set = 'corners'
     registry = HitRegions.new
@@ -233,17 +404,39 @@ class TcHandles < Minitest::Test
   # ------------------------------------------------------- clearance (D76)
 
   # A handle is at z 60 and a dimension label at z 50, so a handle correctly
-  # wins an overlap. Which means the shaft — and the label ten pixels past it —
-  # must be placed OUTSIDE everything a handle occupies, or feature #5 is
-  # unreachable: clicking the number to type into it grabs a handle and resizes
-  # the object. DIM_OFFSET was 26 while the handles reach 41.5.
-  def test_the_dimension_shaft_clears_the_handle_ring
-    assert_operator(Metrics::DIM_OFFSET, :>, Metrics::HANDLE_REACH,
-                    'the dimension shaft is inside the handles; its label is unclickable')
+  # wins an overlap. Which means the label — the thing the user clicks to type
+  # into — must be placed OUTSIDE everything a handle occupies, or feature #5 is
+  # unreachable: clicking the number grabs a handle and resizes the object.
+  #
+  # The offset became a FUNCTION at D91, so the guarantee is now swept across
+  # every text size and every fan the relaxation can produce, rather than
+  # asserted once against a worst case that was true by construction.
+  def test_the_label_clears_the_handles_at_every_size_and_every_fan
+    ink = HtuScalePlusPlus::Metrics::TEXT_SIZE.values.map do |size|
+      m = HtuScalePlusPlus::Render::Text::Renderer.measure('1365', size)
+      m[:asc] + m[:desc]
+    end
+    [0.0, 5.0, 17.0, Metrics::HANDLE_FAN_MAX].each do |fan|
+      ink.each do |h|
+        offset = Metrics.dim_offset(h, fan)
+        # The plate hangs inside the shaft: its inner edge is the closest the
+        # label ever gets to a handle.
+        inner = offset - Metrics::DIM_LABEL_CLEAR - h - (2.0 * Metrics::LABEL_PLATE_PAD)
+        assert_operator(inner, :>, fan + Metrics::HANDLE_FOOTPRINT,
+                        "ink #{h.round(2)}, fan #{fan}: the label is inside the handles")
+      end
+    end
+  end
+
+  # And the worst case is still bounded, so nothing that reasons about handles
+  # without knowing the frame can be caught out.
+  def test_handle_reach_covers_a_fully_fanned_handle
     assert_operator(Metrics::HANDLE_REACH, :>=,
-                    Metrics::HANDLE_OFFSET + (Metrics::HANDLE_SIZE * 0.5) +
-                    Metrics::HANDLE_HIT_SLOP,
+                    Metrics::HANDLE_FAN_MAX + Metrics::HANDLE_FOOTPRINT,
                     'HANDLE_REACH no longer covers the whole handle')
+    assert_operator(Metrics.dim_offset(0.0, Metrics::HANDLE_FAN_MAX), :>,
+                    Metrics::HANDLE_REACH,
+                    'even an empty label sits inside the handles at full fan')
   end
 
   # One relaxation pass left eight of twenty-six handles whose own centre hits a
@@ -295,6 +488,43 @@ class TcHandles < Minitest::Test
     assert_equal(:active, build(session).find { |h| h.id == first.id }.state)
   end
 
+  # D105. The pointer is on a dimension NUMBER, which means it is on none of
+  # these — so the whole set steps back and lets the number be the thing being
+  # pointed at. This is the half of the hover that cannot be seen from
+  # Dimensions' own tests, and it is read off the registry id rather than a flag
+  # threaded down from Layout.
+  def test_pointing_at_a_number_mutes_every_handle
+    session = build_session
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session.hover_id = :dim1
+    states = build(session).map(&:state)
+    assert_equal([:muted], states.uniq)
+  end
+
+  # MUTED IS EMPHASIS, NOT A MODE. Every handle keeps its hit region, so the
+  # user can go straight from reading a number to grabbing a corner without an
+  # intermediate frame where nothing responds.
+  def test_a_muted_handle_is_still_clickable
+    session = build_session
+    session.hover_id = :dim0
+    registry = HitRegions.new
+    items = build(session, registry)
+    assert_equal(items.size, registry.size)
+    hit = registry.hit(items.first.draw_lp[0], items.first.draw_lp[1])
+    refute_nil(hit)
+    assert_equal(:handle, hit.kind)
+  end
+
+  def test_a_dragged_handle_does_not_go_grey_because_the_pointer_wandered
+    session = build_session
+    first = build(session).first
+    session.dragging_handle_id = first.id
+    session.hover_id = :dim2
+    states = build(session).group_by(&:state)
+    assert_equal([first.id], states[:active].map(&:id))
+    assert_equal([:muted], (states.keys - [:active]).uniq)
+  end
+
   # ----------------------------------------------------------------- paint
 
   def test_the_whole_handle_set_costs_a_fixed_number_of_calls
@@ -304,16 +534,17 @@ class TcHandles < Minitest::Test
     canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
     @view.reset_calls!
     Handles.paint(canvas, items)
-    # 1 fill + 1 halo + (cross + ring) for the one state present. The disc glyph
-    # took this from 6 to 4: a cube needed three fills for its three shades (D76).
-    assert_equal(4, @view.draws.size, "26 handles in 4 calls, got #{@view.draws.size}")
+    # 1 fill + 1 halo + 1 outline for the one state present. Six with the cube
+    # glyph (three fills for three shades, D76), four with the disc and its
+    # crosshair, three since the crosshair went (D86). The square of D90 is
+    # cheaper per handle but not in calls — that is what batching is for.
+    assert_equal(3, @view.draws.size, "26 handles in 3 calls, got #{@view.draws.size}")
     assert(@view.draws.none? { |c| c.mode == GL_TRIANGLE_FAN }, 'the batching law')
   end
 
   def test_leaders_and_dots_are_two_calls_for_the_whole_set
-    session = build_session
     HtuScalePlusPlus::Settings.handle_set = 'all'
-    items = build(session)
+    items = build(band_session)
     canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
     @view.reset_calls!
     Handles.paint_leaders(canvas, items)
@@ -322,12 +553,44 @@ class TcHandles < Minitest::Test
     assert_equal(GL_TRIANGLES, @view.draws.last.mode)
   end
 
-  def test_the_leader_is_dotted
-    session = build_session
+  # D92. On a sliver a dozen leaders converge into a star that was the loudest
+  # thing on screen while saying the least. THE VISUAL HIERARCHY, asserted as an
+  # ordering rather than as three magic numbers: a leader explains a handle, the
+  # triad hints at orientation, a dimension carries the measurement.
+  def test_a_leader_is_fainter_than_the_triad_and_the_dimensions
     canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
     @view.reset_calls!
-    Handles.paint_leaders(canvas, build(session))
+    Handles.paint_leaders(canvas, build(band_session))
+    refute_empty(@view.draws, 'no leader was drawn, so this gate saw nothing')
+    alpha = HtuScalePlusPlus::Palette::ALPHA
+    @view.draws.each do |call|
+      assert_operator(call.color.alpha, :<, alpha[:axis_hint],
+                      'the leader is louder than the orientation triad')
+    end
+    assert_operator(alpha[:axis_hint], :<, alpha[:dim_inactive],
+                    'the triad is louder than the dimensions it sits under')
+  end
+
+  def test_the_leader_is_dotted
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Handles.paint_leaders(canvas, build(band_session))
     assert_equal('.', @view.draws.first.stipple)
+  end
+
+  # THE VISIBLE HALF OF D90. A leader and its anchor dot exist to say "this
+  # handle is not where it means"; on a box whose handles have room that is a
+  # lie, and twenty-six of them drawn from a common centre was the dotted star
+  # the user photographed. Nothing moved, so nothing is drawn.
+  def test_a_box_with_room_draws_no_leaders_at_all
+    @view.axonometric!
+    session = build_session(:max => [40, 30, 20])
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    items = build(session)
+    canvas = HtuScalePlusPlus::Render::Canvas.new(@view)
+    @view.reset_calls!
+    Handles.paint_leaders(canvas, items)
+    assert_empty(@view.draws, 'a leader to nowhere')
   end
 
   def test_painting_nothing_is_not_an_error

@@ -33,6 +33,50 @@ class TcScaleTool < Minitest::Test
     group
   end
 
+  # ---------------------------------------------------------- getMenu (D96)
+
+  # THE WIRING, end to end. getMenu is handed the cursor in DEVICE pixels and
+  # has to convert and pass it on, or the dimension section never appears in
+  # SketchUp however well ContextMenu works in isolation. Trip: dropping the
+  # argument left all 832 green — the same hole as D91, D93 and D95.
+  def test_getmenu_passes_the_click_position_through_to_the_menu
+    @view.axonometric!
+    select_group(:max => [40, 30, 20])
+    @tool.activate
+    @session.layout.ensure!(@view, @session.layout_input)
+    dim = @session.layout.dims.first
+    refute_nil(dim)
+    HtuScalePlusPlus::Model::Favorites.upsert(nil, 'saved', dim.axis, dim.length_in)
+    label = HtuScalePlusPlus::Model::Favorites.rows.first.label
+
+    px = HtuScalePlusPlus::Px
+    menu = UI::Menu.new('context')
+    assert(@tool.getMenu(menu, 0, px.device(dim.mid_lp[0]), px.device(dim.mid_lp[1]), @view))
+    assert_includes(menu.titles, label, 'the click position never reached the builder')
+
+    away = UI::Menu.new('context')
+    @tool.getMenu(away, 0, px.device(2.0), px.device(2.0), @view)
+    refute_includes(away.titles, label)
+  end
+
+  # Older hosts call getMenu with the menu alone. Falling back to the last
+  # known cursor position is correct either way — a right-click is always
+  # preceded by a move.
+  def test_getmenu_without_coordinates_falls_back_to_the_cursor
+    @view.axonometric!
+    select_group(:max => [40, 30, 20])
+    @tool.activate
+    @session.layout.ensure!(@view, @session.layout_input)
+    dim = @session.layout.dims.first
+    HtuScalePlusPlus::Model::Favorites.upsert(nil, 'saved', dim.axis, dim.length_in)
+    label = HtuScalePlusPlus::Model::Favorites.rows.first.label
+
+    @session.cursor_lp = dim.mid_lp
+    menu = UI::Menu.new('context')
+    assert(@tool.getMenu(menu))
+    assert_includes(menu.titles, label)
+  end
+
   # ------------------------------------------------------------- lifecycle
 
   def test_activate_resolves_the_target_and_paints
@@ -128,9 +172,8 @@ class TcScaleTool < Minitest::Test
     @tool.activate
     @view.reset_calls!
     @tool.draw(@view)
-    halo, main = @view.draws
-    assert_equal(HtuScalePlusPlus::Palette.color(:bbox_halo).to_a, halo.color.to_a)
-    assert_equal(HtuScalePlusPlus::Palette.color(:selection).to_a, main.color.to_a)
+    assert_equal(HtuScalePlusPlus::Palette.color(:selection).to_a,
+                 @view.draws.first.color.to_a)
     assert_operator(@view.draws.size, :>, 2, 'handles and dimensions follow')
   end
 
@@ -141,7 +184,7 @@ class TcScaleTool < Minitest::Test
     @tool.activate
     @view.reset_calls!
     @tool.draw(@view)
-    assert_equal(2, @view.draws.size)
+    assert_equal(1, @view.draws.size)
   end
 
   def test_draw_with_no_target_paints_nothing_and_does_not_raise

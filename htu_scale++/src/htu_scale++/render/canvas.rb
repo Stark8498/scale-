@@ -60,12 +60,17 @@ module HtuScalePlusPlus
       # silhouette edges cost exactly 2 draw calls regardless of vertex count.
       # Interleaving per shape would let each halo gnaw its neighbour's fill,
       # because draw2d composites in call order with no depth test.
-      def halo_lines(flat_lp, color, width, stipple = SOLID, halo: nil)
+      # `ratio` overrides Palette.halo_width for the callers whose stroke is the
+      # subject rather than the outline. The dimension shafts are the only ones
+      # (D86): at the global 3.0 the halo was two thirds of the drawn width and
+      # the coloured line read as white. Still ONE formula, still not a setting —
+      # a caller may narrow its own casing and nothing else.
+      def halo_lines(flat_lp, color, width, stipple = SOLID, halo: nil, ratio: nil)
         return if flat_lp.nil? || flat_lp.size < 4
 
         w = width.to_f
         if halo != false
-          hw = [Palette.halo_width(w), MAX_HALO_W].min # some GL drivers clamp above 8
+          hw = [ratio ? w * ratio : Palette.halo_width(w), MAX_HALO_W].min
           lines(flat_lp, halo || Palette.color(:halo, :alpha => 205), hw, stipple)
         end
         lines(flat_lp, color, w, stipple)

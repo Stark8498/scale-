@@ -98,47 +98,23 @@ module HtuScalePlusPlus
           polyline_to_lines(flat, true)
         end
 
-        # An arrowhead as a single triangle. tip and dir are LP; dir must be a
-        # unit vector, and a zero one yields nothing rather than a NaN — a NaN
-        # reaching draw2d raises every frame and trips the breaker, which takes
-        # out the whole overlay for one bad arrowhead.
-        def arrow_tris(tip, dir, len, half_w)
-          return [] unless Geo::Vec2.finite?(tip[0], tip[1], dir[0], dir[1])
-
-          ux, uy = Geo::Vec2.norm(dir[0], dir[1])
-          return [] if ux.zero? && uy.zero?
-
-          bx = tip[0] - (ux * len)
-          by = tip[1] - (uy * len)
-          px, py = Geo::Vec2.perp(ux, uy)
-          [tip[0], tip[1],
-           bx + (px * half_w), by + (py * half_w),
-           bx - (px * half_w), by - (py * half_w)]
-        end
-
-        # THE HANDLE GLYPH: a filled disc, a ring outline, and a cross through
-        # the centre. `size` is the diameter.
+        # THE HANDLE GLYPH: a filled screen-aligned square and its outline.
+        # `size` is the full edge length.
         #
-        # It replaced an isometric cube (D76). The cube was three rhombi in
-        # three shades of near-white, which is a handsome glyph and the wrong
-        # one: shaded like a solid it reads as part of the model, and at 12 LP
-        # the three shades are three greys nobody can tell apart. A disc has one
-        # silhouette from every angle and the cross gives it a centre you can
-        # aim at, which is what a grab target is for.
+        # It was an isometric cube until D76, a sixteen-segment disc with a
+        # crosshair until D86, a hexagon until D90. The cube was three rhombi in
+        # three shades of near-white — a handsome glyph and the wrong one,
+        # because shaded like a solid it reads as part of the model. The
+        # crosshair was meant to say "grab point" and at 9 LP said "dirt on the
+        # screen". The hexagon was indistinguishable from the disc it replaced.
         #
-        # The key shape contract is unchanged — `:outline` and `:spokes` are
-        # still flat line-pair arrays — so Parts::Handles' stroke batching did
-        # not have to change with it. Only the fill went from three keys to one.
-        def disc_glyph(cx, cy, size, segs = Metrics::CIRCLE_SEGS)
+        # A square is the cheapest of all of them — 2 triangles and 4 segments,
+        # against the hexagon's 6 and 6 — and it is the only one whose edges are
+        # parallel to the dimension lines it sits among.
+        def handle_glyph(cx, cy, size)
           r = size * 0.5
-          {
-            :fill => disc_tris(cx, cy, r, segs),
-            :outline => ring_outline(cx, cy, r, segs),
-            # Edge to edge, not inset: a short cross in a big disc reads as a
-            # speck of dirt rather than a crosshair.
-            :spokes => [cx - r, cy, cx + r, cy,
-                        cx, cy - r, cx, cy + r]
-          }
+          pts = [[cx - r, cy - r], [cx + r, cy - r], [cx + r, cy + r], [cx - r, cy + r]]
+          { :fill => quad_tris(pts), :outline => quad_outline(pts) }
         end
 
         # `cube_glyph` lived here until D76 and is DELETED rather than kept

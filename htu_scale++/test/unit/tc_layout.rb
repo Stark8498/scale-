@@ -50,41 +50,97 @@ class TcLayout < Minitest::Test
     HtuScalePlusPlus::Settings.show_dimensions = false
   end
 
-  # ------------------------------------------------- reference ghosts (D75)
+  # --------------------------------------------------- shaft offset (D91)
 
-  # A nearby object's size is actionable in exactly two moments: mid-drag, where
-  # it is a snap candidate, and with a dimension armed, where it is a number the
-  # user is about to type. Drawn at any other time it is graduation marks over
-  # the measurement they annotate — which is what shipped, and what a real
-  # screenshot caught.
-  def ghost_input(session, overrides = {})
-    base = {
-      :target => session.target, :machine_state => :idle, :hover_id => nil,
-      :active_dim => nil, :dragging_handle_id => nil, :cursor_lp => nil,
-      :axis_lock => 'free', :origin_mode => 'opposite',
-      :show_dimensions => true, :handles_visible => false,
-      :handle_set => 'corners', :text_size => 15.0, :tooltips_visible => false,
-      :snap_ticks => nil, :reference_values => [2.0, 5.0, 8.0], :epoch => 1
-    }
-    Layout::Input.new(base.merge(overrides))
+  # THE COUPLING D91 INTRODUCED, asserted end to end because it cannot be seen
+  # from either part alone: the dimension shaft is placed from where the handles
+  # ACTUALLY are this frame, not from where they could ever be.
+  #
+  # On a box with room the handles do not move and the shaft sits close. On a
+  # sliver they fan out to stay separable, and the shaft has to move out with
+  # them or the number lands under a handle and feature #5 dies (D76).
+  def shaft_gap(session)
+    session.layout.ensure!(@view, session.layout_input)
+    d = session.layout.dims.find { |dim| dim.axis.zero? }
+    refute_nil(d, 'the axis 0 dimension is missing')
+    [HtuScalePlusPlus::Geo::Vec2.len(d.ext_a_lp[2] - d.ext_a_lp[0],
+                                     d.ext_a_lp[3] - d.ext_a_lp[1]) -
+       Metrics::DIM_EXT_OVERSHOOT,
+     Metrics.dim_offset(d.text_asc + d.text_desc)]
   end
 
-  def ghosts_for(overrides)
-    layout = Layout.new
-    layout.ensure!(@view, ghost_input(build_session, overrides))
-    layout.ghosts
+  def test_a_fanned_out_handle_set_pushes_the_shaft_out_with_it
+    @view.axonometric!
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+
+    roomy, roomy_floor = shaft_gap(build_session(:max => [40, 30, 20]))
+    assert_in_delta(roomy_floor, roomy, 1.0e-6,
+                    'a box with room must sit at the bare minimum offset')
+
+    thin, thin_floor = shaft_gap(build_session(:max => [40, 30, 1.2]))
+    assert_operator(thin, :>, thin_floor + 1.0,
+                    'the sliver fanned its handles and left the shaft behind')
+    assert_operator(thin, :>, roomy, 'the sliver must push the shaft further out')
   end
 
-  def test_an_idle_shaft_wears_no_graduations
-    assert_empty(ghosts_for({}), 'the dimension was annotated before the user asked anything')
+  # ------------------------------------- no graduations on the shaft (D104)
+
+  # D75 made the reference ghosts appear only while the user was AIMING, which
+  # is the moment the user then reported them from: "I drag and they still show
+  # up". D102 deleted the other ruler and left these, so the shaft still wore
+  # graduations at exactly the moment anyone would notice.
+  #
+  # THE GATE IS A FRAME-TO-FRAME DIFFERENCE, not a shape. My first instinct was
+  # to look for a batch of short parallel strokes, and that is the heuristic
+  # that already caught the dimension text's halo pass once (D102). A count that
+  # does not move cannot be fooled by what the batches contain.
+
+  # A context with siblings, so there are reference sizes to draw. Without them
+  # this gate would pass on an extension that still had every mark.
+  def crowded_session
+    target = neighbour('Target', [10, 4, 2])
+    others = [neighbour('Wall', [96, 3.5, 108]), neighbour('Shelf', [36, 12, 1]),
+              neighbour('Chair', [18, 18, 34])]
+    model = Sketchup::Model.new
+    entities = Sketchup::Entities.new([target] + others)
+    model.entities = entities
+    model.selection = Sketchup::Selection.new([target])
+    holder = Sketchup::ComponentDefinition.new('Context')
+    holder.entities = entities
+    ([target] + others).each { |e| e.parent = holder if e.respond_to?(:parent=) }
+    session = Session.new(model)
+    session.refresh_target!
+    session
   end
 
-  def test_a_drag_brings_the_nearby_sizes_out
-    refute_empty(ghosts_for(:dragging_handle_id => :c0, :epoch => 2))
+  def neighbour(name, size)
+    bounds = Geom::BoundingBox.new
+    bounds.add(Geom::Point3d.new(0, 0, 0), Geom::Point3d.new(*size))
+    g = Sketchup::Group.new(Sketchup::ComponentDefinition.new("#{name}Def", bounds),
+                            Geom::Transformation.new)
+    g.name = name
+    g
   end
 
-  def test_arming_a_dimension_brings_them_out_too
-    refute_empty(ghosts_for(:active_dim => 0, :epoch => 3))
+  def frame_shape(session)
+    session.invalidate(:frame)
+    @view.reset_calls!
+    Hud.draw(session, @view, :active)
+    @view.draws.map { |c| [c.mode, c.points.size] }
+  end
+
+  def test_a_drag_puts_no_marks_on_the_dimension_shaft
+    HtuScalePlusPlus::Settings.reference_dims_enabled = true
+    HtuScalePlusPlus::Settings.handles_visible = false
+    session = crowded_session
+    refute_empty(session.reference_values,
+                 'no nearby sizes, so this fixture would pass with every ghost intact')
+
+    idle = frame_shape(session)
+    refute_empty(idle, 'nothing was painted, so this gate saw nothing')
+
+    session.dragging_handle_id = :c0
+    assert_equal(idle, frame_shape(session), 'the drag drew marks along the shaft')
   end
 
   # ------------------------------------------------------------ projection
@@ -215,26 +271,144 @@ class TcLayout < Minitest::Test
     assert(session.layout.empty?)
   end
 
+  # ----------------------------------------------------- axis lock (D94)
+
+  # THE WIRING, end to end. `enumerate` takes the lock, and `build` passes
+  # `input.axis_lock` into it — one line, and the unit tests of either side can
+  # be written without it. Same hole as D91 and D93; gated on the first pass
+  # this time.
+  def test_an_axis_lock_reaches_the_handles_through_a_full_layout
+    @view.axonometric!
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session = build_session(:max => [40, 30, 20])
+    session.layout.ensure!(@view, session.layout_input)
+    assert_equal(26, session.layout.handles.size)
+
+    # NO explicit invalidate!. The lock decides which handles exist, so it is
+    # part of the frame key and the layout must notice it on its own — in
+    # production ModelBinding also marks the session dirty on a settings
+    # change, but a cache that only happens to be correct is not a cache.
+    HtuScalePlusPlus::Settings.axis_lock = 'x'
+    assert(session.layout.ensure!(@view, session.layout_input),
+           'the layout served a cached frame across an axis-lock change')
+    assert_equal(%i[f00 f01], session.layout.handles.map(&:id).sort)
+    # And the twenty-four that went are not still grabbing clicks. The registry
+    # also holds the dimension labels, so this asks about handles specifically.
+    corner = session.layout.corners_lp.first
+    entry = session.layout.registry.hit(corner[0], corner[1])
+    refute_equal(:handle, entry && entry.kind, 'a hidden handle is still clickable')
+  end
+
+  # D95. "ví dụ Ox thì chỉ Ox được nhìn thấy" — under a lock the other two axes
+  # are not merely unused, they are UNREACHABLE: no handle drives them and no
+  # label can be typed into to change them. Asserted through a full layout,
+  # because the rule lives in one module and three parts have to obey it.
+  def test_a_lock_leaves_only_its_own_axis_on_screen
+    @view.axonometric!
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session = build_session(:max => [40, 30, 20])
+    session.layout.ensure!(@view, session.layout_input)
+    assert_equal([0, 1, 2], session.layout.dims.map(&:axis).sort, 'unlocked shows all three')
+    assert_equal([0, 1, 2], session.layout.axes.map(&:first).uniq.sort)
+
+    { 'x' => 0, 'y' => 1, 'z' => 2 }.each do |token, axis|
+      HtuScalePlusPlus::Settings.axis_lock = token
+      session.layout.ensure!(@view, session.layout_input)
+      assert_equal([axis], session.layout.dims.map(&:axis),
+                   "lock #{token} still draws another dimension")
+      assert_equal([axis], session.layout.axes.map(&:first).uniq,
+                   "lock #{token} still draws another axis")
+      assert_equal([axis], session.layout.handles.map { |h| Array(h.axes) }.flatten.uniq,
+                   "lock #{token} still draws another handle")
+    end
+  end
+
+  # ...and 'xyz' is not a lock: uniform scaling reaches every axis, so hiding
+  # two thirds of the HUD there would hide sizes the user is actively changing.
+  def test_uniform_is_not_a_lock
+    @view.axonometric!
+    session = build_session(:max => [40, 30, 20])
+    HtuScalePlusPlus::Settings.axis_lock = 'xyz'
+    session.layout.ensure!(@view, session.layout_input)
+    assert_equal([0, 1, 2], session.layout.dims.map(&:axis).sort)
+    assert_equal([0, 1, 2], session.layout.axes.map(&:first).uniq.sort)
+  end
+
+  # ---------------------------------------------------- axis triad (D92)
+
+  # It is drawn at layer 15 — after the silhouette, before every leader, label
+  # and handle. Asserted through a FULL PAINT rather than on the constant,
+  # because the constant is a comment and the call order is the behaviour.
+  def test_the_triad_is_painted_under_everything_but_the_silhouette
+    @view.axonometric!
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    # The band fixture, so at least one handle fans and there IS a leader to be
+    # drawn under. On anything thicker D100 leaves nothing to fan.
+    session = build_session(:max => [40, 30, 1.2])
+    view = paint(session)
+    triad = HtuScalePlusPlus::Palette::ALPHA[:axis_hint]
+    first_axis = view.draws.index { |c| c.color.alpha == triad && c.stipple == '-' }
+    refute_nil(first_axis, 'the triad was not painted at all')
+    last_axis = view.draws.rindex { |c| c.color.alpha == triad && c.stipple == '-' }
+    leader = view.draws.index { |c| c.stipple == '.' }
+    refute_nil(leader, 'this fixture must fan at least one handle to be a real gate')
+    assert_operator(first_axis, :>, 0, 'the silhouette must still be first')
+    assert_operator(last_axis, :<, leader, 'the triad is drawn over the leaders')
+  end
+
+  # THE WIRING, end to end. Axes.build takes the handles so a half-axis can end
+  # where its face handle is DRAWN (D93) — and passing them is a line in Layout
+  # that every unit test of either part is blind to. Trip: dropping the argument
+  # left all 812 green.
+  def test_the_triad_follows_the_handles_it_points_at
+    @view.axonometric!
+    HtuScalePlusPlus::Settings.handle_set = 'all'
+    session = build_session(:max => [40, 30, 1.2])
+    session.layout.ensure!(@view, session.layout_input)
+
+    moved = session.layout.handles.select { |h| h.role == :face && h.anchor_lp != h.draw_lp }
+    refute_empty(moved, 'this fixture must fan a face handle to be a real gate')
+    tips = session.layout.axes.map { |_a, seg| [seg[2].round(6), seg[3].round(6)] }
+    moved.each do |h|
+      assert_includes(tips, [h.draw_lp[0].round(6), h.draw_lp[1].round(6)],
+                      "the triad ignored where #{h.id} was drawn")
+    end
+  end
+
+  # Tied to the handles: the triad points at the positive face handle to say
+  # which control drives which axis, so with no handles it explains nothing.
+  def test_hiding_the_handles_hides_the_triad
+    session = build_session
+    session.layout.ensure!(@view, session.layout_input)
+    refute_empty(session.layout.axes)
+
+    HtuScalePlusPlus::Settings.handles_visible = false
+    session.layout.invalidate!
+    session.layout.ensure!(@view, session.layout_input)
+    assert_empty(session.layout.axes)
+  end
+
   # ------------------------------------------------------------------ hud
 
-  def test_the_whole_silhouette_costs_exactly_two_draw_calls
+  # ONE call for all twelve edges. It was two until D87 removed the dark
+  # halo the product owner's reference does not have.
+  def test_the_whole_silhouette_costs_exactly_one_draw_call
     silhouette_only!
     session = build_session
     view = paint(session)
-    assert_equal(2, view.draws.size, 'one halo pass, one colour pass — batched')
+    assert_equal(1, view.draws.size, 'twelve edges, one batched call')
     assert(view.draws.all? { |c| c.mode == GL_LINES })
   end
 
-  # The halo is a THICK pass underneath, so it has to be issued first: draw2d
-  # composites in call order with no depth test, and reversing them paints the
-  # halo over the stroke it exists to separate.
-  def test_the_halo_pass_is_first_thicker_and_dark
+  # BARE yellow, no casing (D87). Asserted as an absence, because the thing
+  # that would come back is a second GL_LINES call in a different colour and
+  # nothing else in this suite would notice it.
+  def test_the_silhouette_is_bare_yellow_with_no_dark_casing
     session = build_session
     view = paint(session)
-    halo, main = view.draws
-    assert_operator(halo.width, :>, main.width)
-    assert_equal(HtuScalePlusPlus::Palette.color(:bbox_halo).to_a, halo.color.to_a)
-    assert_equal(HtuScalePlusPlus::Palette.color(:selection).to_a, main.color.to_a)
+    assert_equal(HtuScalePlusPlus::Palette.color(:selection).to_a, view.draws.first.color.to_a)
+    refute(view.draws.any? { |c| c.color.to_a == HtuScalePlusPlus::Palette.color(:bbox_halo).to_a },
+           'the dark casing is back')
   end
 
   def test_the_stroke_width_is_the_metric
@@ -255,7 +429,7 @@ class TcLayout < Minitest::Test
     session = build_session
     @view.reset_calls!
     Hud.draw(session, @view, :passive)
-    assert_equal(2, @view.draws.size)
+    assert_equal(1, @view.draws.size)
   end
 
   def test_hud_draws_nothing_without_a_target

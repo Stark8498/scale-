@@ -177,113 +177,35 @@ class TcReferenceDims < Minitest::Test
     assert_match(/off/, ReferenceDims.describe(rows), 'switched off, so nothing is "nearby"')
   end
 
-  # ------------------------------------------------- the marks on the shaft
+  # ------------------------------------------- the marks that are gone (D104)
 
-  Ghosts = HtuScalePlusPlus::Render::Parts::ReferenceGhosts
-
-  def dims_for(span_in, shaft_lp)
-    [HtuScalePlusPlus::Render::Layout::DimPlacement.new(
-      :axis => 0, :length_in => span_in, :label => 'x',
-      :a_lp => [0.0, 0.0], :b_lp => [shaft_lp, 0.0],
-      :ext_a_lp => [], :ext_b_lp => [], :mid_lp => [shaft_lp / 2, 0.0],
-      :dir_lp => [1.0, 0.0], :flipped => false,
-      :text_w => 10.0, :text_asc => 5.0, :text_desc => 2.0,
-      :box_quad_lp => [], :hit_quad_lp => [], :active => false
-    )]
+  # The ticks these rows used to be drawn as are gone. Asserted as an ABSENCE at
+  # the level that matters: not "the file was deleted", but "nothing can produce
+  # a mark, and no frame carries the numbers to a renderer". Written the same
+  # way as the ruler's gate in tc_snapping, because it is the same deletion
+  # twice — D102 took one ruler off the shaft and left this one on it.
+  def test_there_are_no_ghost_marks_left_to_draw
+    refute(HtuScalePlusPlus::Render::Parts.const_defined?(:ReferenceGhosts),
+           'Parts::ReferenceGhosts is back')
+    refute(HtuScalePlusPlus::Render::Layout.instance_methods.include?(:ghosts),
+           'Layout#ghosts is back')
+    refute_includes(HtuScalePlusPlus::Render::Layout::Input.members, :reference_values,
+                    'a frame is carrying the numbers to a renderer again')
   end
 
-  # A ghost sits at the fraction of the shaft its length is of the current span,
-  # so the mark is literally "where this would be that size".
-  def test_a_ghost_lands_in_proportion_to_the_span
-    marks = Ghosts.build(dims_for(100.0, 400.0), [25.0, 50.0])
-    assert_equal(2, marks.size)
-    assert_in_delta(100.0, marks[0].x, 0.001)
-    assert_in_delta(200.0, marks[1].x, 0.001)
-  end
+  # AND THE MEASUREMENT SURVIVES THE MARKS, which is the whole reason only the
+  # renderer went: the sizes still reach the snap, so a drag still stops on a
+  # neighbour's size. The feature is now felt rather than seen.
+  def test_the_sizes_still_reach_the_snap
+    model, target = context(group('Target', [10, 4, 2]), [group('Wall', [96, 3.5, 108])])
+    values = ReferenceDims.values(ReferenceDims.rows(target))
+    assert_includes(values.map { |v| v.round(3) }, 96.0)
 
-  # Some headroom past the current size, because growing TOWARDS a bigger
-  # sibling is the common case and the mark has to be visible before you reach
-  # it. But not unboundedly: a mark off the end of the rule is noise.
-  def test_a_ghost_past_the_end_of_the_rule_is_dropped
-    marks = Ghosts.build(dims_for(100.0, 400.0), [50.0, 120.0, 500.0])
-    assert_equal(2, marks.size)
-  end
-
-  def test_a_zero_or_negative_reference_is_dropped
-    assert_empty(Ghosts.build(dims_for(100.0, 400.0), [0.0, -10.0]))
-  end
-
-  # A label that collides with its neighbour is worse than no label. On a
-  # crowded shaft that means a few labels and many bare ticks.
-  def test_a_crowded_shaft_labels_only_what_fits
-    crowded = Ghosts.build(dims_for(100.0, 400.0), (1..40).map { |i| i * 2.0 })
-    assert_operator(crowded.count(&:labelled), :<, crowded.size)
-    spacious = Ghosts.build(dims_for(100.0, 400.0), [20.0, 80.0])
-    assert_equal(2, spacious.count(&:labelled))
-  end
-
-  # Label thinning was the ONLY crowding rule, and it thins text while leaving
-  # every tick. 40 references on a 400 LP shaft is a graduation every 10 LP at
-  # best and a grey smear at worst — over the very measurement it annotates.
-  def test_ghosts_closer_than_a_tick_apart_collapse_to_one
-    marks = Ghosts.build(dims_for(100.0, 400.0), (1..200).map { |i| i * 0.1 })
-    refute_empty(marks)
-    marks.each_cons(2) do |a, b|
-      gap = Math.sqrt(((b.x - a.x)**2) + ((b.y - a.y)**2))
-      assert_operator(gap, :>=, Ghosts::MIN_GAP - 1.0e-6,
-                      "two ghosts #{gap.round(2)} LP apart — that is one mark, drawn twice")
-    end
-  end
-
-  # Thinning must not silently become a cap: a shaft with a handful of well
-  # separated siblings still shows every one of them.
-  def test_thinning_leaves_well_separated_ghosts_alone
-    assert_equal(4, Ghosts.build(dims_for(100.0, 400.0), [10.0, 30.0, 60.0, 90.0]).size)
-  end
-
-  def test_nothing_to_mark_is_not_an_error
-    assert_empty(Ghosts.build(nil, [10.0]))
-    assert_empty(Ghosts.build(dims_for(100.0, 400.0), nil))
-    assert_empty(Ghosts.build(dims_for(100.0, 400.0), []))
-    assert_empty(Ghosts.build(dims_for(0.0, 400.0), [10.0]))
-  end
-
-  # Layer 30, UNDER the dimension lines: a ghost is a reference mark, and if it
-  # ever overlaps the real dimension the real one must win.
-  def test_the_ghosts_paint_under_the_dimensions
-    assert_operator(Ghosts::Z, :<, HtuScalePlusPlus::Render::Parts::Dimensions::LINE_Z)
-    assert_operator(Ghosts::Z, :>, HtuScalePlusPlus::Render::Parts::Handles::Z - 40)
-  end
-
-  # Every tick on every axis in ONE batched stroke — two calls, halo then
-  # colour — however many marks there are. The labels cost two each on top,
-  # which is why the spacing rule that limits them to what fits is a
-  # performance decision as much as a legibility one.
-  def test_the_ticks_are_batched_however_many_there_are
-    view = FakeView.new
-    canvas = HtuScalePlusPlus::Render::Canvas.new(view)
-    view.reset_calls!
-    assert(Ghosts.paint(canvas, Ghosts.build(dims_for(100.0, 400.0), (1..40).map { |i| i * 2.0 })))
-    unlabelled = Ghosts.build(dims_for(100.0, 400.0), (1..40).map { |i| i * 2.0 })
-                       .reject(&:labelled).size
-    assert_operator(unlabelled, :>, 20, 'this fixture should have crowded most labels out')
-    assert_equal(2 + (2 * (40 - unlabelled)), view.draws.size)
-    assert(view.drawn_coordinates.all?(&:finite?))
-  end
-
-  def test_painting_is_finite_at_any_angle
-    view = FakeView.new
-    canvas = HtuScalePlusPlus::Render::Canvas.new(view)
-    dims = dims_for(100.0, 400.0)
-    dims.first.b_lp = [283.0, 283.0]
-    view.reset_calls!
-    Ghosts.paint(canvas, Ghosts.build(dims, [20.0, 80.0]))
-    assert(view.drawn_coordinates.all?(&:finite?))
-  end
-
-  def test_painting_nothing_is_not_an_error
-    canvas = HtuScalePlusPlus::Render::Canvas.new(FakeView.new)
-    refute(Ghosts.paint(canvas, []))
-    refute(Ghosts.paint(canvas, nil))
+    HtuScalePlusPlus::Settings.snap_enabled = true
+    HtuScalePlusPlus::Settings.snap_to_reference = true
+    HtuScalePlusPlus::Settings.snap_increment = 10.0
+    session = Struct.new(:model, :reference_values).new(model, values)
+    assert_in_delta(96.0, HtuScalePlusPlus::Model::Snapping.apply(95.9, session),
+                    1.0e-6, 'the drag no longer lands on a neighbour it can no longer see')
   end
 end

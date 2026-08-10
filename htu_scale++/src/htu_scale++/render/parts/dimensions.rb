@@ -3,8 +3,9 @@
 module HtuScalePlusPlus
   module Render
     module Parts
-      # Feature #3: one dimension per DEF axis — extension lines, an offset
-      # shaft with arrowheads, and a label carrying the live world length.
+      # Feature #3: one dimension per DEF axis — two witness lines, an offset
+      # shaft that crosses them in a tick at each end, and a label carrying the
+      # live world length.
       #
       # WHICH of the four parallel edges gets dimensioned is the whole design
       # problem. The three axes are assigned together to left/front/right slots
@@ -68,54 +69,125 @@ module HtuScalePlusPlus
           #   hysteresis in one place across frames.
           # @param centroid_lp [Array(Float,Float), nil]
           # @return [Array<Layout::DimPlacement>] 0..3 entries
-          def build(target, input, projector, flip_state, centroid_lp)
+          # @param fan_lp [Float] how far the handles actually had to move this
+          #   frame, from Layout. Zero on any box with room, which is the common
+          #   case since D90 — and the whole reason the shaft can now sit close.
+          def build(target, input, projector, flip_state, centroid_lp, fan_lp = 0.0)
             out = []
             return out if centroid_lp.nil?
 
             box = target.box
             size = input.text_size || Metrics::TEXT_SIZE['medium']
             slots = assign_slots(box, projector, centroid_lp)
-            [0, 1, 2].each do |axis|
+            # A lock hides the axes it forbids (D95). Slots are still assigned
+            # for all three: which SIDE of the box the surviving dimension sits
+            # on depends on where the other two would have gone, and a lock that
+            # also moved the remaining line would read as two changes.
+            AxisLock.visible_axes(input.axis_lock).each do |axis|
               placement = place(target, box, axis, projector, centroid_lp, flip_state, size,
-                                slots[axis])
+                                slots[axis], fan_lp)
               out << placement unless placement.nil?
             end
-            out.each { |d| d.active = (input.active_dim == d.axis) }
+            out.each do |d|
+              d.active = (input.active_dim == d.axis)
+              # The registry id, spelled the same way Layout registers it. This
+              # is the wire D105 added and the reason tc_dimensions gates it:
+              # one assignment nobody's unit test would miss.
+              d.hovered = (input.hover_id == :"dim#{d.axis}")
+            end
             out
           end
 
-          # Layer 40: every extension line in one call, every shaft in one, all
-          # arrowheads in one batch of triangles per axis colour.
+          # Layer 40, three calls per dimension: witness lines, shaft halo,
+          # shaft colour. Nine for a full set, down from eleven — the arrowhead
+          # batch is gone and the witness lines no longer need their own pass.
+          #
+          # The witness lines are in the AXIS COLOUR now (D89), not the grey
+          # leader colour, so a dimension reads as one object. That costs them
+          # the shared batch, since three colours cannot be one call — but they
+          # also lost their halo, which was two calls for a 1 LP line and is not
+          # what the reference draws. Net: fewer calls than before.
+          #
+          # No halo on a witness line is a real trade: on a dark model a thin
+          # red line on a dark red face will be hard to see. The shaft, which is
+          # the part that carries the measurement, keeps its casing.
           def paint_lines(canvas, dims)
             return false if dims.nil? || dims.empty?
-
-            ext = []
-            dims.each do |d|
-              ext.concat(d.ext_a_lp)
-              ext.concat(d.ext_b_lp)
-            end
-            canvas.halo_lines(ext, Palette.color(:leader, :alpha => 190), Metrics::DIM_EXT_W)
 
             dims.each do |d|
               alpha = d.active ? 255 : Palette::ALPHA[:dim_inactive]
               colour = Palette.axis(d.axis, :alpha => alpha)
-              shaft = [d.a_lp[0], d.a_lp[1], d.b_lp[0], d.b_lp[1]]
-              canvas.halo_lines(shaft, colour, Metrics::DIM_LINE_W)
-              heads = Prims.arrow_tris(d.a_lp, [-d.dir_lp[0], -d.dir_lp[1]],
-                                       Metrics::DIM_ARROW, Metrics::DIM_ARROW_HALF_W) +
-                      Prims.arrow_tris(d.b_lp, d.dir_lp,
-                                       Metrics::DIM_ARROW, Metrics::DIM_ARROW_HALF_W)
-              canvas.tris(heads, colour)
+              canvas.lines(d.ext_a_lp + d.ext_b_lp, colour, Metrics::DIM_EXT_W)
+              canvas.halo_lines(shaft_stroke(d), colour, Metrics::DIM_LINE_W,
+                                :ratio => Metrics::DIM_HALO_RATIO)
             end
             true
+          end
+
+          # The DRAWN shaft, which runs a little past each extension line so the
+          # two cross (D89). `a_lp` and `b_lp` stay exactly where the object
+          # ends — they are the measurement, and the overshoot is a stroke.
+          #
+          # Arrowheads are gone. A tick crossing is what a CAD dimension uses at
+          # this size: two arrowheads 8 LP long on a shaft whose whole label is
+          # 12 LP tall were competing with the number for the reader's attention.
+          def shaft_stroke(dim)
+            over = Metrics::DIM_TICK_OVER
+            dx = dim.dir_lp[0] * over
+            dy = dim.dir_lp[1] * over
+            [dim.a_lp[0] - dx, dim.a_lp[1] - dy,
+             dim.b_lp[0] + dx, dim.b_lp[1] + dy]
           end
 
           # Layer 50. Text goes through Render::Text::Renderer, which is the
           # fallback path at M4 and the tessellated one at M6 — this call site
           # does not change.
+          # Layer 50, first pass: an opaque plate under every number (D87).
+          #
+          # The label sits INSIDE the shaft now, which means it sits over the
+          # object — over a face, over an edge, over whatever texture the model
+          # happens to have there. A halo around the glyph outlines is not
+          # enough at that point; the number needs its own ground.
+          #
+          # `box_quad_lp` was already being computed for every dimension and
+          # painted by nobody. This is the job it was shaped for.
+          def paint_label_plates(canvas, dims)
+            return false if dims.nil? || dims.empty?
+
+            flat = []
+            dims.each { |d| flat.concat(Prims.quad_tris(d.box_quad_lp)) }
+            canvas.tris(flat, Palette.color(:label_plate))
+            true
+          end
+
+          # D105. The pointer is on a number: draw the box that says so.
+          #
+          # IT IS THE HIT QUAD, exactly — not a rectangle sized to the ink. The
+          # target has a floor (`DIM_HIT_MIN_W/H`) so a label reading `2'` stays
+          # clickable, and drawing the ink instead would show a box smaller than
+          # the thing that responds. One rectangle, one meaning: this is what
+          # you are pointing at and this is where it answers.
+          #
+          # In the AXIS COLOUR, at 1.5 LP, and it is the only hover feedback the
+          # dimension gets — the number itself does not move, change size or
+          # change colour, because a number that redraws itself when the pointer
+          # passes over it is a number you cannot read while reaching for it.
+          def paint_hover_box(canvas, dims)
+            hovered = dims.find(&:hovered)
+            return false if hovered.nil? || hovered.hit_quad_lp.empty?
+
+            canvas.lines(Prims.quad_outline(hovered.hit_quad_lp),
+                         Palette.axis(hovered.axis), Metrics::DIM_HOVER_BOX_W)
+            true
+          end
+
           def paint_text(canvas, dims, size_lp)
             return false if dims.nil? || dims.empty?
 
+            paint_label_plates(canvas, dims)
+            # Between the plate and the glyphs: the box is a frame around the
+            # number, so the number is drawn last and reads over it.
+            paint_hover_box(canvas, dims)
             dims.each do |d|
               Text::Renderer.draw(canvas, d.label, size_lp, d.mid_lp, d.dir_lp,
                                   Palette.axis(d.axis))
@@ -126,13 +198,21 @@ module HtuScalePlusPlus
           private
 
           # rubocop:disable Metrics/AbcSize
-          def place(target, box, axis, projector, centroid, flip_state, size, slot)
+          def place(target, box, axis, projector, centroid, flip_state, size, slot, fan)
             candidate = best_candidate(box, axis, projector, centroid, slot)
             return nil if candidate.nil?
 
-            laid = ground_layout(candidate, box, projector, centroid) if
+            # MEASURED FIRST, because the offset is derived from it (D91). The
+            # shaft is pushed out by this dimension's own number, not by the
+            # tallest number any setting could ever produce.
+            length_in = target.live_length(axis)
+            label = Units.format_dimension(length_in, target.model)
+            m = Text::Renderer.measure(label, size)
+            offset = Metrics.dim_offset(m[:asc] + m[:desc], fan)
+
+            laid = ground_layout(candidate, box, projector, centroid, offset) if
               [SLOT_FRONT, SLOT_RIGHT].include?(slot)
-            laid ||= screen_layout(candidate, centroid)
+            laid ||= screen_layout(candidate, centroid, offset)
             return nil if laid.nil?
 
             a, b, flipped = orient(laid[:bases][0], laid[:bases][1], axis, flip_state)
@@ -142,12 +222,15 @@ module HtuScalePlusPlus
             return nil if dir[0].zero? && dir[1].zero?
 
             screen_n = outward_normal(dir, shaft_a, shaft_b, centroid)
-            mid = [(shaft_a[0] + shaft_b[0]) * 0.5 + (screen_n[0] * Metrics::DIM_LABEL_GAP),
-                   (shaft_a[1] + shaft_b[1]) * 0.5 + (screen_n[1] * Metrics::DIM_LABEL_GAP)]
 
-            length_in = target.live_length(axis)
-            label = Units.format_dimension(length_in, target.model)
-            m = Text::Renderer.measure(label, size)
+            # INWARD, between the shaft and the object it measures (D87), and
+            # hung from the shaft by the label's OWN measured height (D88) —
+            # a fixed gap parks a small label in mid-air and lets a large one
+            # cover the line it is labelling.
+            gap = -(((m[:asc] + m[:desc]) * 0.5) + Metrics::LABEL_PLATE_PAD +
+                    Metrics::DIM_LABEL_CLEAR)
+            mid = [(shaft_a[0] + shaft_b[0]) * 0.5 + (screen_n[0] * gap),
+                   (shaft_a[1] + shaft_b[1]) * 0.5 + (screen_n[1] * gap)]
 
             Layout::DimPlacement.new(
               :axis => axis, :length_in => length_in, :label => label,
@@ -156,10 +239,13 @@ module HtuScalePlusPlus
               :ext_b_lp => extension(anchor_b, b, shaft_b),
               :mid_lp => mid, :dir_lp => dir, :flipped => flipped,
               :text_w => m[:w], :text_asc => m[:asc], :text_desc => m[:desc],
+              # The plate, tight to the ink (D88). NOT ACTIVE_BOX_PAD, which is
+              # the generous padding a hit target wants — the two used to share
+              # a constant and pulled in opposite directions.
               :box_quad_lp => quad(mid, dir, screen_n, m[:w], m[:asc] + m[:desc],
-                                   Metrics::ACTIVE_BOX_PAD),
+                                   Metrics::LABEL_PLATE_PAD),
               :hit_quad_lp => hit_quad(mid, dir, screen_n, m),
-              :active => false
+              :active => false, :hovered => false
             )
           end
           # rubocop:enable Metrics/AbcSize
@@ -193,7 +279,7 @@ module HtuScalePlusPlus
           #
           # @return [Hash, nil] nil whenever any step cannot be trusted; the
           #   caller then falls back to `screen_layout`.
-          def ground_layout(candidate, box, projector, centroid)
+          def ground_layout(candidate, box, projector, centroid, offset)
             z0 = projector.world_bottom_z(box)
             return nil if z0.nil?
 
@@ -206,7 +292,7 @@ module HtuScalePlusPlus
             span = ground_span(base_w, base_lp)
             return nil if span.nil?
 
-            shafts = ground_shafts(base_w, base_lp, span, projector, centroid)
+            shafts = ground_shafts(base_w, base_lp, span, projector, centroid, offset)
             return nil if shafts.nil?
 
             { :anchors => candidate[:pts], :bases => base_lp, :shafts => shafts }
@@ -226,31 +312,33 @@ module HtuScalePlusPlus
             { :h => [-ey / len, ex / len], :len => len }
           end
 
-          def ground_shafts(base_w, base_lp, span, projector, centroid)
+          def ground_shafts(base_w, base_lp, span, projector, centroid, offset)
             h = span[:h]
             probe = shift_lp(base_w, h, span[:len], projector)
             return nil if probe.nil?
 
             h = [-h[0], -h[1]] if inward?(base_lp, probe, centroid)
-            reach = ground_reach(base_w, base_lp, h, projector, span[:len])
+            reach = ground_reach(base_w, base_lp, h, projector, span[:len], offset)
             # One refinement: the first pass measures the screen scale over a
             # whole edge length, the second over the distance actually used.
-            reach = ground_reach(base_w, base_lp, h, projector, reach) || reach if reach
+            if reach
+              reach = ground_reach(base_w, base_lp, h, projector, reach, offset) || reach
+            end
             return nil if reach.nil?
 
             shafts = shift_lp(base_w, h, reach, projector)
             return nil if shafts.nil?
-            return nil if runaway?(base_lp, shafts)
+            return nil if runaway?(base_lp, shafts, offset)
 
             shafts
           end
 
           # How far to travel along `h` IN WORLD so the shaft clears the handle
-          # ring by DIM_OFFSET at BOTH ends. Taken from the end where a world
+          # ring by `offset` at BOTH ends. Taken from the end where a world
           # step buys the fewest pixels, so under perspective the near end sits
           # further out rather than the far end sitting too close to grab —
-          # DIM_OFFSET is a clickability guarantee (D76), not a decoration.
-          def ground_reach(base_w, base_lp, h, projector, guess)
+          # the offset is a clickability guarantee (D76), not a decoration.
+          def ground_reach(base_w, base_lp, h, projector, guess, offset)
             return nil if guess.nil? || guess <= 0.0
 
             probe = shift_lp(base_w, h, guess, projector)
@@ -261,7 +349,7 @@ module HtuScalePlusPlus
             end.min
             return nil if scale <= 1.0e-12
 
-            Metrics::DIM_OFFSET / scale
+            offset / scale
           end
 
           def shift_lp(base_w, h, distance, projector)
@@ -284,23 +372,22 @@ module HtuScalePlusPlus
           # A camera lying in the bottom plane makes a horizontal step buy almost
           # no pixels at one end, and the reach needed there throws the other end
           # off the screen. Bail rather than draw it.
-          def runaway?(base_lp, shafts)
+          def runaway?(base_lp, shafts, offset)
             [0, 1].any? do |i|
               Geo::Vec2.len(shafts[i][0] - base_lp[i][0],
-                            shafts[i][1] - base_lp[i][1]) > Metrics::DIM_OFFSET * 20.0
+                            shafts[i][1] - base_lp[i][1]) > offset * 20.0
             end
           end
 
           # The upright dimension, and the fallback for a ground dimension whose
           # world construction bailed: a fixed offset perpendicular to the shaft
           # on screen.
-          def screen_layout(candidate, centroid)
+          def screen_layout(candidate, centroid, off)
             pa, pb = candidate[:pts]
             dir = Geo::Vec2.norm(pb[0] - pa[0], pb[1] - pa[1])
             return nil if dir[0].zero? && dir[1].zero?
 
             n = outward_normal(dir, pa, pb, centroid)
-            off = Metrics::DIM_OFFSET
             { :anchors => candidate[:pts], :bases => candidate[:pts],
               :shafts => [[pa[0] + (n[0] * off), pa[1] + (n[1] * off)],
                           [pb[0] + (n[0] * off), pb[1] + (n[1] * off)]] }

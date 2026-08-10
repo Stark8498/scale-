@@ -1192,6 +1192,1067 @@ survives into a shipped build and silently fails to match.
 
 ---
 
+**D85 — The two HtmlDialogs are WITHDRAWN, not deleted.**
+`Actions::WITHDRAWN = %i[favorites settings]`. `registry` rejects them, `live`
+strips them from TOOLBAR and MENU and tidies the separators they leave behind.
+Emptying that one array restores both features.
+
+Filtered out of the **registry**, not merely off the menus. An id dropped from a
+surface but left in the registry is still reachable — `Actions.invoke(:settings,
+session)` from the Ruby console, from a shortcut, from any surface added later.
+Withdrawn has to mean withdrawn, and `tc_boot` now asserts it four ways: absent
+from the registry, `invoke` returns false, absent from all three surfaces, and
+`App::Commands.command` returns nil.
+
+**What this buys.** Risk #8 and risk #12 are the only two the automated tiers
+cannot see at all: #8 is a dialog that works when installed from source and
+fails ONLY inside the encrypted `.rbz`, #12 is CEF's behaviour on SU2023. Tier 1
+and Tier 2 both run from source. Withdrawing the two entry points takes both off
+the reachable surface without waiting for hardware neither tier can substitute
+for.
+
+**What it costs, measured rather than assumed.** Ten of the nineteen settings
+keys had the Settings dialog as their ONLY user interface: `uniform_from_corner`,
+`dim_text_size`, `handle_set`, `snap_increment`, `snap_to_reference`,
+`parent_fit_mode`, `parent_fit_axes`, `overlay_enabled_default`, `log_level`,
+`log_to_file`. They keep their defaults and stay settable from the Ruby console;
+they are no longer settable by a user. The other nine are on the toolbar, the
+menu or the right-click menu and are unaffected. Two of the ten — `dim_text_size`
+and `handle_set` — are ordinary preferences a user will want, and promoting them
+to the menu is a small job whenever the product owner wants it.
+
+**The artwork stays and is still audited.** `icon_bases` reads
+`defined_actions`, which keeps the withdrawn entries, so `rake icons:verify`
+still accounts for `favorites.*` and `settings.*` instead of reporting artwork
+nobody asked for. Deleting the icons would have made the restore a bigger job
+than the removal.
+
+`tc_boot` also gained `test_the_withdrawn_dialogs_are_still_built_and_still_shipped`:
+the dialog classes, their entries in `FILES` and both HTML pages must remain. A
+later "cleanup" that deletes them has to be a decision, not a side effect.
+
+Separator tidying is in `live` rather than left to the install loops, which
+already collapse stray separators. The loops keep the UI right; `live` keeps the
+CONSTANT right, so `TOOLBAR` cannot end `..., :reset, nil]` and imply a trailing
+divider that never renders. Proved by tripping — removing the trailing-nil pop
+turns `test_no_surface_carries_a_stray_separator` red on the toolbar.
+
+Toolbar 11 → **10** items, menu 20 → **18**, context menu unchanged at 12.
+*Reversing it:* the two dialogs come back, and with them the only two risks in
+the register that no automated test on any machine can reach.
+
+---
+
+**D86 — Four UI changes from a side-by-side with the reference product.**
+The product owner put a screenshot of Curic Scale++ next to one of ours and
+asked for the difference to be closed. Four things differed; two were confirmed
+with him because they contradicted earlier instructions, two were unambiguous.
+
+| | was | now |
+|---|---|---|
+| Bounding box | amber `#FFB020` | yellow `#FFE800` |
+| Handle | 16-segment disc **with a crosshair** | solid **hexagon**, no crosshair |
+| Dimension shaft | 1.5 LP colour inside a 4.5 LP halo | 2.5 LP inside 4.25 (`DIM_HALO_RATIO` 1.7) |
+| Dimension label | `805 mm` | `805` |
+
+**The shaft was never actually white.** It was `Palette.axis` all along, drawn
+1.5 LP wide under `Palette.halo_width` — which is `3.0 ×` for hairlines, so
+two thirds of the drawn width was near-white casing and the eye read the
+average. The arrowheads, which are `canvas.tris` and have no halo at all, were
+the only part that looked right, and that asymmetry is what identified the
+cause. `halo_lines` gained a `ratio:` override rather than a second global
+constant: a caller whose stroke is the subject, not the outline, may narrow its
+own casing and nothing else's.
+
+**The unit suffix had to be STRIPPED, not merely stopped.** Measured before
+touching it: `Units.format(31.5)` on a millimetre model already returns
+`"800 mm"`, because SketchUp's own formatter appends the unit unless the model
+has ticked *Suppress units display*. So D80 — which appended a suffix only when
+one was missing — was a **no-op on every default model**, and reverting it alone
+would have changed nothing at all on screen. The `mm` came from SketchUp.
+
+Imperial marks are exempt: `2' 6"` without them is `2 6`, a false label rather
+than a short one. Driven by the model's declared unit, so a unit `UNIT_SUFFIX`
+does not know keeps its suffix instead of being silently mangled.
+
+**A gate that gated nothing.** The first draft of the imperial test used a
+feet-and-inches label — and `2' 6"` ends in `"` while the declared unit is `'`,
+so the strip regex misses it whether the guard is there or not. It passed with
+the guard deleted. Replaced with decimal inches (`31.5"`), where the trailing
+mark and the declared unit are the same character; that one goes red on the trip
+with `31.5`. The feet-and-inches case is kept, for the different reason.
+
+Handle paint dropped from 4 draw calls to **3** — six with the cube glyph (three
+fills for three shades, D76), four with the disc and its crosshair, three now.
+Six segments instead of sixteen also costs 10 fewer triangles and 10 fewer line
+segments per handle, across up to 26 handles a frame.
+
+*Reversing it:* the tool stops matching the drawing the product owner is working
+from, and the dimension lines go back to reading as white.
+
+**Recorded because it is a product risk, not a technical one:** the target of
+this comparison is a commercial extension by another author, and the changes
+move our appearance toward it while the name already shares its `Scale++`
+suffix. Raised with the product owner, who decided to proceed. See also the
+naming note in D84.
+
+---
+
+**D87 — Three more from the same side-by-side: label inside, label on a plate,
+no dark casing on the box.**
+
+| | was | now |
+|---|---|---|
+| Number | `DIM_LABEL_GAP` **outward** of the shaft | **inward**, between shaft and object |
+| Behind the number | nothing | opaque white plate, `Palette :label_plate` |
+| Bounding box | yellow over a dark halo | **bare yellow**, one draw call |
+
+**Moving the label inward re-created D76's defect on the first run.** The label
+is the thing feature #5 asks the user to click; putting it on the inner side of
+the shaft put its inner edge at 31.5 LP, back inside a handle ring that reaches
+41.5, and handles sit at z 60 against a label's z 50. `test_every_dimension_is_
+clickable_at_its_own_label` returned `:handle`. The gate D76 left behind did its
+job eleven decisions later.
+
+The fix is the same shape as D76's and one level more honest: the term that has
+to clear the ring was never the shaft, it is the **label plate**.
+
+    DIM_OFFSET = HANDLE_REACH + DIM_LABEL_GAP + DIM_LABEL_HALF + DIM_CLEARANCE
+               = 41.5         + 10.0          + 16.0           + 12.0        = 79.5
+
+Written as the sum it really is — largest text size included — so changing the
+text scale or the plate padding cannot quietly break feature #5 a third time.
+The shaft moves out from 53.5 to 79.5 LP; the label's inner edge lands at 53.5,
+which is where the shaft used to be.
+
+**`box_quad_lp` was being computed for every dimension and painted by nobody.**
+It is now the plate. Opaque, not a tint: the label sits over the object, and a
+translucent plate over a dark face is a grey smear with a number somewhere in it.
+`tc_dimensions` gates that the plate covers every glyph it sits under and that
+its alpha is 255.
+
+**The dark casing on the silhouette is gone**, which removes the one place in
+the extension where the two-pass halo technique had to invert. The cost is
+recorded rather than hidden: bare yellow on a white or pale-yellow face has very
+little contrast, and the silhouette is what says WHICH object is selected. If
+that bites on real models the fix is a casing again, not a different yellow —
+no yellow is legible on yellow. Silhouette painting dropped from 2 draw calls
+to 1.
+
+`test_the_silhouette_is_bare_yellow_with_no_dark_casing` asserts an ABSENCE,
+because what would come back is a second `GL_LINES` call in a different colour
+and no other test in the suite counts colours.
+
+**And one test that measured the wrong pass.** `test_the_drawn_glyphs_fit_the_
+measured_box` reads every coordinate `paint_text` draws — which now includes the
+plate, deliberately `ACTIVE_BOX_PAD` wider than the text on each side. It
+reported the label as 7 LP wider than it had been measured to be: a true
+statement about the wrong pass. It now skips the first draw call, and the plate
+gets its own gate instead.
+
+*Reversing it:* the numbers drift outward into empty viewport, sit unreadable on
+top of whatever texture is behind them, and the selection box grows an outline
+the reference does not have.
+
+---
+
+**D88 — Smaller number, plate tight to the ink, and the label now hangs from
+the shaft by its own measured height.**
+
+| | was | now |
+|---|---|---|
+| `dim_text_size` default | `medium` (15 LP) | **`small` (12 LP)** |
+| Plate padding | `ACTIVE_BOX_PAD` 4.0 | **`LABEL_PLATE_PAD` 1.5** |
+| Label offset from shaft | fixed `DIM_LABEL_GAP` 10.0 | **derived from the measured label** |
+
+The plate and the hit target used to share `ACTIVE_BOX_PAD` and wanted opposite
+things from it — a plate wants to be tight to the ink, a click target wants to
+be generous. They are separate constants now; the hit quad is unchanged.
+
+**The fixed gap could not survive the smaller text.** At 10 LP it parks a small
+label in mid-air, and at TEXT_SIZE `large` — still reachable from the console —
+the plate climbs 4.5 LP OVER the shaft, and an opaque plate on top of the line
+it labels erases the dimension. The offset is now
+`half the measured label + LABEL_PLATE_PAD + DIM_LABEL_CLEAR`, so the plate
+hangs just inside the shaft at any size.
+
+**Two numbers I had guessed, corrected by measuring.**
+
+`Text::Renderer.measure("1365", …)` gives 16.37 / 20.46 / 25.92 LP tall for
+small / medium / large. D87's hand-picked `DIM_LABEL_HALF = 16.0` was therefore
+**1 LP short** of `large`'s real half-height plus padding — a `large` label
+would have grazed the handle ring, which is the D76/D87 defect a third time.
+Replaced by `DIM_LABEL_SPAN = 31.0`, the full inward reach, measured. Sized for
+`large` even though `small` ships: a shaft that only clears the ring at the
+default size is a trap, not a clearance. `DIM_CLEARANCE` came down 12 → 8 so
+the net move is 79.5 → **80.5 LP**.
+
+**Two gates that gated nothing, both found by tripping.**
+
+`test_the_plate_covers_every_glyph_it_sits_under` measured at `medium` while the
+layout built at the shipping default, and reported a glyph 0.057 LP outside its
+plate — a real symptom of a mismatch that existed only inside the test. It now
+pins the size and sweeps all three. Production cannot have that gap: `Hud`
+passes `layout.text_size`, the same value the layout measured with.
+
+`test_the_plate_never_covers_the_shaft_it_hangs_from` measured distance from
+each plate corner to the shaft MIDPOINT — an amount dominated by half the
+label's width, about 15 LP, which can never reach a 2 LP threshold. It passed
+with the fix reverted. Rewritten as the perpendicular distance to the shaft
+LINE, it reports 0.316 LP on the trip and 2.0+ when correct.
+
+*Reversing it:* the numbers get bigger than the reference, the plate grows a
+4 LP white margin on every side, and at any size but the default it either
+floats away from its line or sits on top of it.
+
+---
+
+**D89 — Witness lines in the axis colour, no arrowheads, a tick where the two
+cross.**
+
+| | was | now |
+|---|---|---|
+| Witness lines | grey `:leader`, one batched pass, haloed | **axis colour**, per dimension, bare |
+| Shaft ends | an 8 LP arrowhead each | **overshoot 4 LP** past the witness line |
+| `Prims.arrow_tris` | — | **deleted** |
+
+Two arrowheads 8 LP long on a shaft whose whole label is now 12 LP tall were
+competing with the number for the reader's attention. A tick crossing is what a
+CAD dimension uses at this size, and it comes free: the witness line already
+overshoots the shaft by 6 LP, so the shaft only had to overshoot the witness
+line to turn a T into a cross.
+
+**`a_lp` and `b_lp` do not move with it.** They are where the object ends and
+the whole measurement is read off them; the overshoot is applied in
+`shaft_stroke` at paint time and exists only as a stroke.
+
+Layer 40 went from **11 draw calls to 9**. The witness lines lost their shared
+batch — three colours cannot be one call — but they also lost their halo, which
+was two calls for a 1 LP line and is not what the reference draws. The trade is
+recorded: on a dark model a bare thin red line on a dark red face will be hard
+to see. The shaft, which carries the measurement, keeps its casing.
+
+`arrow_tris` is DELETED, not left for a rainy day, along with its three tests —
+same rule that removed `cube_glyph` at D76. An unused geometry helper with
+passing tests reads as coverage.
+
+**A gate that agreed with itself.** The first version of
+`test_the_shaft_stroke_overshoots_but_the_measured_endpoints_do_not` asserted
+only `span == measured + 2 * DIM_TICK_OVER`. Set the constant to zero and both
+sides collapse to `measured`: the tick stops existing and the test stays green.
+The trip proved it — one failure where two were expected. It now asserts
+constant-FREE first (`span > measured`, `DIM_TICK_OVER > 0`) and only then
+checks the exact amount.
+
+*Reversing it:* arrowheads crowd a label two thirds their height, and the
+witness lines read as grey whiskers on a coloured bar rather than as part of the
+same object.
+
+---
+
+**D90 — Handles sit on the box. The fan is a cure, not a default.**
+
+Reported as *"các điểm để kéo thành hình hộp chứ không phải lục giác"* — the drag
+points should form the box, not a hexagon — with two arrows pointing at handles
+floating in the middle of a face, attached to nothing, at the centre of a dotted
+star.
+
+| | was | now |
+|---|---|---|
+| Placement | **every** handle displaced 34 LP radially from the centroid | drawn **on** its anchor |
+| Displacement | radial offset **plus** relaxation | relaxation **only** |
+| Fan limit | none — relaxation could walk a handle anywhere | `HANDLE_FAN_MAX` = 34, enforced after every pass |
+| Leaders | 26, from a common centre, always | only for a handle that had to move — **zero** on a fat box |
+| Glyph | hexagon (6 tris, 6 segments) | **square** (2 tris, 4 segments) |
+| `Metrics::HANDLE_OFFSET`, `HANDLE_SEGS`, `Handles::FALLBACK_ANGLE`, `Handles.radial` | — | **deleted** |
+
+**The reason for the old behaviour was real and is still real.** A 0.01" panel
+projects its eight corners into a cluster a few pixels across at any useful zoom,
+and eight overlapping grab targets are one grab target. What was wrong was
+applying the cure to every object: on an ordinary box it produced twenty-six dots
+in a rosette around the centroid, none of them on the thing being scaled.
+
+`separate!` was already the whole cure. It moves a handle exactly when a handle is
+too close to another one, which is the condition the fan exists for — so the
+displacement is now entirely its output, and the radial term is gone. The handles
+draw the box because on a box they are the box.
+
+**The leash is new, and it strengthens D76 rather than relaxing it.** `HANDLE_REACH`
+— which `DIM_OFFSET` is derived from, which is what keeps a dimension label
+clickable — was `HANDLE_OFFSET + size/2 + slop`. But relaxation could push a
+handle past that and nothing stopped it: the bound was an assumption, not a bound.
+`leash!` now clamps every handle to `HANDLE_FAN_MAX` of its anchor after each
+pass, so `HANDLE_REACH` means what it says and `DIM_OFFSET` does not move.
+
+`draw_lp` is a **copy** of the anchor, not the same array. `separate!` mutates it
+in place, and sharing it would drag the anchor along — the leader would join a
+point to itself, the leash would measure zero, and a handle would claim to mean
+wherever the relaxation left it. Tripped: 3 failures and 1 error.
+
+**The glyph.** A square is the cheapest of the four it has been — 2 triangles and
+4 segments against the hexagon's 6 and 6 — and the only one whose edges run
+parallel to the dimension lines it sits among. The hexagon of D86 was chosen
+against a disc it was indistinguishable from at 9 LP. Asserted on geometry (four
+corners, every side axis-aligned) rather than on a segment count, so no constant
+can be turned to make a rounder glyph pass.
+
+`Handles.build` no longer takes the projected centroid, so a box whose centroid
+fails to project keeps its handles instead of losing all of them.
+
+Four trips, all real: no leash → 1 failure; shared anchor array → 3 failures and
+1 error; hexagon restored → 3 failures; unconditional displacement restored → 3
+failures.
+
+*Reversing it:* handles return to a fixed radial fan, which reads correctly on a
+thin panel and as confetti on everything else — and `HANDLE_REACH` goes back to
+being a number nothing enforces.
+
+---
+
+**D91 — The shaft offset is a function of what is actually on screen, not a
+constant sized for the worst case.**
+
+Asked for the witness lines at **a third** of their length. They were 80.5 LP;
+a third is 26.8.
+
+**A third is not reachable, and the arithmetic says exactly why.** The number
+sits between the edge and the line (D87), so the offset must contain it: at the
+shipping text size the label spans 21.4 LP, a handle occupies 7.5, and the two
+touching already comes to 28.9. 26.8 would put the number under a handle, which
+is D76 — a handle is at z 60 and a label at z 50, so clicking the number to type
+into it grabs a handle and resizes the object.
+
+What was reachable was **32.9 LP — 41%, a 2.4× shortening** — by noticing that
+every term of the old constant was a worst case, and that none of them was true
+at the same time as the others:
+
+| term | was | now |
+|---|---|---|
+| handles | `HANDLE_REACH` 41.5 — where a handle CAN be | `fan + HANDLE_FOOTPRINT` — where the handles ARE this frame; **0 + 7.5** on a box with room |
+| label | `DIM_LABEL_SPAN` 31.0, pinned to `'large'` | the **measured ink** of this dimension's own number, 21.4 at the shipping size |
+| air | `DIM_CLEARANCE` 8.0 | 4.0 |
+| total | **80.5, always** | **32.9** roomy · 66.9 on a sliver · 42.4 at `'large'` |
+
+`Metrics::DIM_OFFSET` and `DIM_LABEL_SPAN` are **deleted**; `Metrics.dim_offset(ink_h, fan_lp)`
+replaces them, and the offset is computed per dimension inside `place`, which now
+measures the label BEFORE laying out rather than after.
+
+**This is only affordable because of D90.** While every handle was displaced 34 LP
+unconditionally, `fan` was 34 always and the first term could not shrink. Handles
+on the box are what let the dimensions come in with them.
+
+`Layout` passes `Parts::Handles.fan_lp(@handles)` — the largest displacement any
+handle actually took — into `Dimensions.build`. So on a sliver, where the handles
+still have to fan out to stay separable, the shaft moves out with them and
+feature #5 survives; and when handles are hidden entirely the fan is 0.
+
+**A coupling with no gate.** Trip: replacing that argument with a literal `0.0` —
+severing the link entirely — left all 794 tests green. Every existing test used a
+fixture whose handles never fan, so the term was never exercised. Added
+`test_a_fanned_out_handle_set_pushes_the_shaft_out_with_it` in `tc_layout`, which
+builds a real HUD on a 40×30×0.02 sliver and on a 40×30×20 box and asserts the
+shaft is at the bare floor on one and pushed past it on the other. Now the trip
+gives 1 failure, and so does reporting the fan as a constant.
+
+Trips: clearance to -1 → 1 failure; offset ignoring the measured label → 2; fan
+severed → 1; fan pinned at maximum → 1.
+
+*Reversing it:* 80.5 LP of white space around every object, sized for a text size
+nobody is using against a handle position nobody's box produces.
+
+**Still open, and the user's call:** the last 6 LP down to a true third exists
+only if the number stops sitting between the edge and the line — on the line, as
+most CAD dimensions draw it, the label costs nothing and the offset floor becomes
+about 12 LP.
+
+---
+
+**D92 — The target's own axis triad, at layer 15; the leaders step back.**
+
+Reported as *"thiếu trục toạ độ trong vật thể"* — the coordinate axes inside the
+object are missing. Nothing in the extension said which way the object was
+facing: the dimension colours name an axis, but a colour is not a direction, and
+on a rotated group the red dimension can run in any screen direction at all.
+`docs/PLAN.md` has no such feature — this is new surface, not a correction.
+
+New part `Render::Parts::Axes`, **L4**, **z 15** — after the silhouette, before
+every leader, label and handle.
+
+**From the box centre, not from the group's origin.** Offered both; the box
+centre was chosen. A Group's real origin is wherever whoever built it left it —
+it can sit metres from the geometry or off screen, and a triad the user cannot
+see is worse than none. *"Trong vật thể"* was the request, and the box centre is
+the only point guaranteed to satisfy it.
+
+**Each axis ends at `face_center_a(axis, 1)`** — exactly half the box, and
+exactly the anchor of that axis's positive face handle. So the axis points at
+the control that drives it, and the triad grows and shrinks with the object
+during a drag instead of floating at a fixed screen size. That is also why the
+triad is **tied to `handles_visible`**: with the handles off it points at nothing.
+
+Faint (alpha 130), thin (1.0 LP), dashed, no halo, three calls for three
+colours. A triad in one colour would say the orientation without saying which
+axis is which; a solid one at a dimension's weight would compete with the lines
+that carry the measurement.
+
+**And the leaders stepped back with it** — alpha 175 → **90**, dots 200 → **110**.
+On a sliver a dozen fanned handles converge into a dotted star that read as the
+loudest thing on screen while saying the least. They stay, because a displaced
+handle with no tether claims to mean wherever the relaxation left it and the
+user grabs the wrong axis.
+
+The hierarchy is now asserted as an **ordering** rather than as three magic
+numbers: `leader 90 < axis_hint 130 < dim_inactive 200`. A leader explains a
+handle, the triad hints at orientation, a dimension carries the measurement.
+
+**The layering gate did its job unprompted.** The new file failed `tc_layering`
+three ways before a single behaviour test ran — undeclared layer, load order,
+harness/main divergence.
+
+Seven trips, all real: triad over the leaders → 1 failure; one colour → 1; solid
+at full weight → 2; tip at a corner instead of the face handle → 3; drawn with
+the handles hidden → 4; leaders back at full strength → **0 at first**, which is
+what added `test_a_leader_is_fainter_than_the_triad_and_the_dimensions`, and 1
+after.
+
+*Reversing it:* a rotated group is again a yellow box with three coloured lines
+whose colours mean nothing the user can see.
+
+---
+
+**D93 — Each axis runs to BOTH face handles, and ends where the handle is drawn.**
+
+Reported with six handles boxed in red: *"trục phải kéo đến điểm point trong
+hình"* — the axis must reach the marked points. Six points, three axes.
+
+| | D92 | now |
+|---|---|---|
+| Rays | 3 — the positive half only | **6** — three full lines through the centre |
+| Tip | `face_center_a(axis, side)`, the point the handle MEANS | the point the handle is **drawn** at, falling back to the face centre |
+| Draw calls | 3 | **3** — both halves of an axis share a colour, so they share a call |
+
+The second row is the one that matters. On a fat box the two are identical. On a
+sliver the face handles have to fan out to stay separable (D90), and an axis
+stopping at the anchor pointed at empty space while the handle it was about sat
+somewhere else with its own dotted leader — two lines saying the same thing and
+disagreeing about it. Now the axis arrives at the control, and the leader it
+duplicates is the one it replaces.
+
+Keyed by `index - 8`, the face handle's own offset in the enumeration `Handles`
+publishes and `Solver.grip` shares, rather than by parsing the id — so there is
+still exactly one place that decides what handle 11 is.
+
+**Another coupling with no gate, the second in three decisions.** Trip: dropping
+`@handles` from the `Axes.build` call in `Layout` — severing the whole feature —
+left all 812 tests green. `tc_axes` passes handles explicitly and `tc_layout`
+never looked at the tips, so the one line that connects them was invisible to
+both. Added `test_the_triad_follows_the_handles_it_points_at`, which builds a
+real layout on a 40x30x0.02 sliver and asserts every displaced face handle's
+drawn position appears among the axis tips. Trip now gives 1 failure.
+
+Trips: positive half only → 8 failures; tip at the anchor → 1; handles not
+passed → 0 at first, 1 after the gate existed.
+
+*Reversing it:* a triad that points at three of the six controls it is about,
+and points past them the moment the object is thin.
+
+---
+
+**D94 — An axis lock collapses the handle set to the two handles that mean it.**
+
+Reported as *"tôi chuyển sang X only vẫn nhiều điểm point"* — switched to X only,
+still lots of points. Twenty-six of them.
+
+**They were all the same handle.** Under `axis_lock` = 'x' every handle scales X
+about the reflection of itself, and for X that reflection has the same x for
+every handle on the same side. The four corners with ix=1, the four edges beside
+them and the face between them are ONE result reached nine ways. The screen was
+offering twenty-six choices and the tool had two.
+
+So a lock now yields exactly `f{axis}0` and `f{axis}1`.
+
+**An override, not an intersection.** `handle_set` = 'corners' contains no face
+handle at all, and intersecting would leave an object with a lock and no way to
+drag it. The lock replaces the set outright.
+
+**'xyz' is deliberately untouched.** Under uniform scaling the fixed point
+differs in all three coordinates, so all twenty-six really are twenty-six
+distinct results. The rule is *show a handle when it does something no other
+handle does*, and only x/y/z fail it — the exemption falls out of the rule
+rather than being carved out for it.
+
+`axis_lock` is now copied into `Layout::Input`, reversing the note that said it
+never would be: the reason given there — that nothing the layout DRAWS depends
+on it — stopped being true. The persisted value only. `Interact::Modifiers`
+overrides it for the duration of one drag, and a handle set that reshuffled
+while the user held Shift mid-gesture would move the grip out from under the
+cursor. It is also part of the frame key, so a lock change rebuilds on its own
+rather than relying on `ModelBinding` to have marked the session dirty.
+
+Trips: lock intersecting instead of overriding → 4 failures; `axis_lock` not
+copied into the input → 4; 'xyz' collapsed too → 1; lock left out of the frame
+key → **0 at first**, because the test invalidated the layout by hand and so
+proved nothing about the key. Rewritten to change the setting and call `ensure!`
+directly — a cache that only happens to be correct is not a cache — and the trip
+now gives 1.
+
+*Reversing it:* twenty-six grab targets for two behaviours, and the user reading
+the difference between them off nothing.
+
+---
+
+**D95 — A lock hides the axes it forbids, and one module decides what a lock is.**
+
+Reported as *"ví dụ Ox thì chỉ Ox được nhìn thấy"* — with Ox, only Ox should be
+visible. D94 collapsed the handles and stopped there; the other two dimensions
+and the other two thirds of the triad were still on screen.
+
+They are not merely unused under a lock. They are **unreachable**: no handle
+drives them, and feature #5's route — click the number and type — would have to
+either ignore the lock or refuse. A number you cannot change, drawn in the
+colour of an axis you cannot reach, is an offer the tool will not honour.
+
+| under `axis_lock` = 'x' | before | now |
+|---|---|---|
+| Handles | 2 (D94) | 2 |
+| Dimensions | 3 | **1** |
+| Triad axes | 3 | **1** |
+
+**Slots are still assigned for all three.** Which side of the box the surviving
+dimension sits on depends on where the other two would have gone (D79), and a
+lock that also moved the remaining line would read as two changes at once.
+
+**New `Render::AxisLock`, L4.** Three parts read the lock, and each was one
+`case` away from its own opinion about which tokens count and what an unknown
+one means. A HUD where the handles agree the lock is on and the dimensions do
+not is worse than either behaviour alone. `Parts::Handles::LOCK_AXIS` moved into
+it rather than being copied.
+
+Unrecognised tokens — nil, '', a token from a future version's settings — read
+as NO lock, showing more rather than less: a typo in a saved preference must not
+be able to hide the tool. Trip: making an unknown token mean axis 0 gave **22
+failures and 6 errors**, which is what a wrong default here costs.
+
+A Symbol is not unrecognised; everything goes through `to_s`, so `:x` and `'x'`
+are the same lock. My first test asserted otherwise and was wrong — the code was
+right, the assertion was too broad, and it now says the normalisation is
+deliberate.
+
+Trips: dimensions ignoring the lock → 1 failure; triad ignoring it → 1; lock not
+passed from `Layout` to the triad → 1; 'xyz' counted as a lock → 4; unknown
+token treated as a lock → 22 failures and 6 errors.
+
+*Reversing it:* two numbers and two axes drawn in full strength that nothing on
+screen can change.
+
+---
+
+**D96 — Favourite sizes come back as a right-click on the number itself.**
+
+The screenshot was **Curic Scale++**, not ours: our context menu is built from
+`Actions::CONTEXT` and has no `275 (x0.5)`, no `Show Manager`, no `Text size`.
+Said so before building anything. The ask that came back was for HTU's own
+version: show the favourite sizes, Add to save, Del to remove, Text size as
+small/medium/large, and all of it surviving a SketchUp restart.
+
+**Feature #13 was never dead — it had no door.** D85 withdrew the favourites
+dialog and the settings dialog together, which left a working store, a working
+applier, a 500-row cap and a CSV importer with nothing able to reach them.
+`Model::Favorites` needed **no changes at all**: it is a `JsonStore` file, so
+"lưu qua mỗi lần SU bật tắt" was already true.
+
+And the right-click is a better home than the dialog was. A favourite is applied
+TO a dimension, and this is the only surface where the dimension is already
+chosen — which is why **applying writes to the axis that was right-clicked, not
+the axis the row was saved on**. A saved 550 is a length; the gesture picks
+where it goes.
+
+| item | when it appears |
+|---|---|
+| the favourite sizes | always, titled by the row's derived label |
+| `Add <label>` | only when that exact length is NOT already saved |
+| `Delete favourite` ▸ | when there is at least one |
+| `Text size` ▸ Small/Medium/Large | always, live radio |
+
+`Add` hides itself once the length is saved, because then the row is in the list
+directly above: the state is visible either way and there is no item that
+silently does nothing.
+
+**MENU_INLINE = 12 is a shape, not a cap.** With the dialog withdrawn this menu
+is the store's only surface, so a row that did not fit would be a row the user
+could never see or delete again. Up to twelve are inline; past that all of them
+move into a submenu. Every row is always reachable.
+
+`dim_text_size` also lost its only surface at D85, and it is the one setting
+whose whole effect is on the thing being right-clicked. It came back here.
+
+**A leak the new tests exposed.** `HtuTest.reset!` called `Favorites.forget!`,
+which drops the memo — but the store is a file in the shared sandbox and
+outlived it. Favourites accumulated across cases, and three of the new tests
+passed or failed by minitest's random seed. `reset!` now deletes the store file
+too. Every favourites test in the suite has been running against whatever the
+previous case left behind.
+
+**And the fourth ungated wire.** Trip: dropping the cursor position from
+`ScaleTool#getMenu` — so the section could never appear in SketchUp — left all
+832 green, because `tc_actions` calls `ContextMenu.build` directly. Gated in
+`tc_scale_tool` with device-pixel coordinates through the real entry point;
+trip now gives 2. Same hole as D91, D93 and D95.
+
+Trips: menu ignoring where the click landed → 1 failure; favourite applied to
+its saved axis → 1; overflow rows dropped instead of moved → 1; `Add` offered
+for a length already saved → 1; cursor never reaching the builder → 0, then 2.
+
+*Reversing it:* a store with 500 rows, a CSV importer, an applier that shares
+the undo path with every other size change, and no way to reach any of it.
+
+---
+
+**D97 — A right-click on a number shows that number's menu, and only it.**
+
+*"khi click vào chữ thì tôi chỉ muốn hiện về properties chữ thôi."* D96 put the
+dimension section on TOP of the ordinary menu; it should have replaced it.
+
+The change is a single early return, and the reason it is right is a rule rather
+than a preference: **a context menu answers "what is under the cursor".** The
+axis lock, the origin mode, snap and reset are about the OBJECT, and the object
+is one click away in any direction — there is no gesture the user loses. A menu
+that carried the label's properties and the object's actions at once answered
+neither question first, and the thing they had actually aimed at was the shorter
+half of it.
+
+So: on a label — favourite sizes, `Add`, `Delete favourite`, `Text size`. Off a
+label — exactly the menu that shipped before D96, unchanged.
+
+The separator moved with it: it now sits between what APPLIES a size and what
+MANAGES the list, which is the real seam in this menu. Before, it separated the
+label's items from the object's, and the object's items are gone.
+
+Trips: appending instead of replacing → 1 failure. Gated from both sides — a
+click on a number must not carry `axis_x`, and a click off one must not carry
+`Text size`.
+
+*Reversing it:* fifteen items where the user aimed at four.
+
+---
+
+**D98 — `Add...` and `Del...` are dialogs, and both take several sizes at once.**
+
+```
+  45 mm
+  200 mm
+  400 mm
+  ─────────────
+  Add...
+  Del...
+  ─────────────
+  Text size    >
+```
+
+D96's `Add 550` saved exactly the number under the cursor and hid itself once
+that number was saved. It could not add anything else, which made the store's
+own 500-row cap a joke: at one favourite per trip through a context menu, nobody
+was ever going to reach it. The ellipsis in the requested names is the whole
+point — these open something.
+
+**`UI.inputbox`, not an HtmlDialog.** The favourites HtmlDialog is exactly what
+D85 withdrew, and this is a prompt rather than a manager: no HTML, no CSS, no
+dialog host, native on both platforms, and it cannot be left open to go stale
+against a model that changed underneath it.
+
+**Add...** — one field, prefilled with the number that was right-clicked, so the
+common case is *Add, Enter*. Everything past it is typed, separated by commas,
+semicolons or newlines. The newline is there for a column pasted out of a
+spreadsheet. Each entry goes through `Units.parse`, which is `to_l` — so `45mm`,
+`45 mm`, `1' 6"` and `450` all read, in whatever the model's units are.
+
+A rejected entry comes back **in the user's own words**: *"added 2. Could not
+read: 4OO"*. `1 of 3 failed` is not actionable; the string they typed is. A size
+already in the list is skipped rather than duplicated and is NOT reported as a
+failure — they asked for it to be there, and it is there.
+
+**Del...** — one row per favourite, each a Keep/Delete dropdown, so several go in
+one trip. It defaults to Keep everywhere: pressing OK without touching anything
+must be a no-op, not a massacre. Gated, because that default is one word away
+from being the other one.
+
+`DEL_FIELDS = 20`, and the cap is **in the title**: *"Delete favourite sizes
+(first 20 of 25)"*. A 500-row inputbox is not a dialog, and deleting what is
+shown reveals the next batch — nothing is unreachable. Trip: dropping the count
+from the title → 1 failure.
+
+Trips: one size per dialog → 2 failures; cancel treated as OK → 1; Del
+defaulting to Delete → 2; overflow truncated silently → 1; unreadable entries
+swallowed → 1.
+
+A note on the tooling, not the code: two of these trips came back green the
+first time because the `perl -0pi` patch never matched and I read 0 failures as
+"the gate is missing". A trip that does not change the file proves nothing about
+the test. Both were redone with an asserting patcher, and both then failed as
+they should.
+
+*Reversing it:* a favourites list that can only ever grow one row at a time,
+from whatever number happened to be under the cursor.
+
+---
+
+**D99 — `Add...` is a window with an Add button, and the list grows under it.**
+
+*"thêm nút add thay nút ok, mỗi lần bấm add thì thêm vào list hiển thị luôn,
+còn bấm ok ở dưới để kết thúc."* `UI.inputbox` cannot do that: its buttons are
+OK and Cancel, it shows nothing until it closes, and it has no list.
+
+So D98's inputbox is **replaced**, one release old, and the difference is not
+cosmetic. An inputbox tells you nothing until it is gone: a typo in the fourth
+of six sizes is discovered afterwards, in a messagebox, with the other five
+already saved and no way to see which. One at a time, every entry is confirmed
+or refused **while the field still has the text in it** — and a refusal leaves
+the text there, selected, so the fix is to type over it rather than to remember
+what was wrong with it.
+
+**Enter is Add, not OK.** Typing a size and pressing Enter must never be the
+gesture that closes the window with the size unsaved.
+
+**THE PAGE HOLDS NO MODEL OF ITS OWN.** Every callback returns the whole list
+and the page re-renders from it, including on a refusal. Appending locally and
+trusting the reply would show the user a size they do not have at exactly the
+moment something went wrong — in the window built so that adding is confirmed.
+Trip: returning a bare error instead of the list → 1 error.
+
+A duplicate is `ok: true, duplicate: true` — **not** an error. The user asked
+for it to be in the list and it is in the list; it is reported only so the page
+can say so instead of looking like it did nothing. Trip: calling it an error →
+1 failure.
+
+**This is not the manager D85 withdrew.** It adds. It does not reorder, import,
+export or rename, and `Del...` is still its own thing on the menu. A window that
+does one job can be closed without wondering what it left half done.
+
+**A context now travels with a dialog open.** L5 knows which dimension was
+right-clicked and may not name L6, so `Actions.dialogs[:open]` — the hook
+`App::Boot` injects — grew a second argument, and `Host.open(kind, context)`
+hands it to the dialog. The axis is bookkeeping, since D96 applies a favourite
+to whichever axis was right-clicked, but it must still be the axis the gesture
+named. Anything unrecognised falls back to X rather than raising.
+
+**A gate that only knew two of three kinds.** `test_every_callback_the_pages_call_is_registered`
+was written as `callbacks(:favorites) | callbacks(:settings)`, so the new page's
+callbacks were compared against a list that could not contain them. It now
+folds over `Host::KINDS` — the fourth thing in this session that was enumerated
+by hand where the enumeration already existed.
+
+Trips: reply as a delta → 1 error; duplicate as an error → 1 failure; nonsense
+context taken seriously → 1; the menu saving instead of opening → 1.
+
+*Reversing it:* one line of comma-separated sizes, judged in a messagebox after
+the fact.
+
+---
+
+**D100 — A handle an axis has no room to separate is not a second handle.**
+
+Two screenshots, one question: why does ours look worse. Measured on the object
+in them — a 848 x 1074 x 17 mm slab — before answering:
+
+```
+handles drawn        : 26      axis extents on screen : X 334  Y 423  Z 6.3 LP
+displaced            : 26      nearest neighbour      : 3.2 LP, for all 26
+leaders drawn        : 26      two handles need       : 11 LP
+```
+
+**That is the whole difference.** Not colour, not font, not stroke weight. The
+top and bottom of a 17 mm slab are 6 LP apart on screen and two handles need 11
+to read as two — so `separate!` shoved all twenty-six apart and every one of
+them acquired a leader. Twenty-six controls poured into nine places, and the
+space to fit them taken out of the drawing.
+
+The rule is D94's, applied to what the CAMERA allows rather than to what the
+geometry means: *show a handle when it does something no other handle does.* A
+handle whose place on screen is already taken is not a choice, it is a stack.
+
+**Flatness is measured, per frame**, as the distance between an axis's two
+projected face centres — the object's thickness in the pixels the user has —
+against `HANDLE_MIN_GAP`, the same constant the relaxation pushes to. The
+threshold is not a taste; it is the width of a handle. Measured either side of
+it: 17 mm slab → Z spans 6.3 LP → **9 handles, nothing fanned, no leaders**. The
+same slab at 100 mm → Z spans 37 LP → **26 handles, nothing fanned**.
+
+Handles that differ only along a flat axis collapse to one, and the survivor is
+the most capable — corner over edge over face, ties on lowest index, so the
+choice is stable frame to frame. On a flat slab that is 4 corners, 4 edge
+midpoints and 1 centre: exactly the nine places the screen has.
+
+**What it costs, stated rather than discovered:** on a flat slab you can no
+longer choose WHICH end stays fixed while dragging the thickness. The centre
+keeps a face handle — the one control that drives the flat axis — so nothing
+becomes impossible; the anchor is simply always the far side. Gated, because
+losing that handle would make a thin object permanently thin.
+
+**`separate!` is NOT dead.** There is a band just above the threshold — a 1.2"
+slab projects Z to 11.3 LP — where the collapse keeps all twenty-six and a face
+centre still lands inside the corner beside it. Twenty-four handles fan there.
+Every test in the suite about fanning, leaders, the leash and D91's adaptive
+shaft offset moved onto that fixture, because the 0.02" sliver they used no
+longer fans at all — it collapses.
+
+**Two things the tests learned about themselves.** `tc_handles` was built on the
+plain `FakeView`, whose projection drops Z entirely — a perfectly legitimate
+camera, and one where the correct answer is now nine handles rather than
+twenty-six. It is axonometric by default now, and a test that wants the flat
+camera asks for it. And `test_the_baseline_is_captured_before_the_first_drag`
+grabbed `c7` after a drag that leaves the box 22 x 9 x 4 pixels — at which size
+two axes are flat and `c7` correctly no longer exists. Its fixture is bigger
+now; the tool was right and the test was reaching for something that should not
+be there.
+
+Trips: no collapse → 4 failures; threshold dropped to 1 LP → 3; keeping the
+least capable handle of a place → 3; an unprojectable axis counted as flat → 1.
+
+*Reversing it:* nine places, twenty-six squares, and the twenty-six leaders it
+takes to explain where they really are.
+
+---
+
+**D101 — The toolbar is deleted.**
+
+Ten buttons, and every one of them was somewhere else already:
+
+| button | still reachable from |
+|---|---|
+| Scale | the menu, the right-click menu on a selection, and the native Scale button itself (D74) |
+| Free / X / Y / Z / Uniform | the menu and the right-click menu |
+| Snap, Show dimensions | the menu and the right-click menu |
+| Scale to parent, Reset | the menu and the right-click menu |
+
+A surface that is the only route to something is a feature. A surface that
+duplicates two others is a row of pictures the user has to learn, floating over
+their model, and SketchUp gives us no way to make it appear only when it is
+relevant.
+
+**Deleted, not emptied.** `app/toolbar.rb` is gone, `Actions::TOOLBAR` is gone,
+and `surfaces` now has two entries. An empty `TOOLBAR = live([])` left behind
+would have been a surface the code still believed in — and `test_every_surface_names_only_real_actions`
+would have gone on cheerfully validating a list nobody draws.
+
+`App::Commands` still builds `UI::Command` objects with icons, because the menu
+is built from commands, so the icon artwork and `rake icons:verify` stay exactly
+as they were. `test_every_toolbar_action_has_an_icon` was rewritten to sweep the
+whole registry rather than the ten ids that used to be on the bar — a wider net
+than it had before.
+
+Asserted as an ABSENCE, at the level that matters. Not "the file is gone", which
+a `defined?` would say while a reinstated call site sat right beside it, but two
+gates: nothing in the extension can build a toolbar surface, and the toolbars
+that existed AT BOOT contain none of ours — checked against the boot-time
+snapshot, because that is the moment the button would have appeared and no later
+state can tell you whether it did.
+
+Trips: the `TOOLBAR` surface reinstated → 1 failure; `Boot` building a toolbar
+directly, bypassing the deleted module entirely → 1 failure.
+
+*Reversing it:* `git show` the file, put `app/toolbar` back in three lists and
+one `guard` call.
+
+---
+
+**D102 — The snap ruler is deleted. Snapping is not.**
+
+*"xóa các vạch scale này đi, xóa hoàn toàn."* The comb of ticks along every
+dimension line, gone — and gone all the way back, not hidden behind a flag:
+
+| deleted | kept |
+|---|---|
+| `Render::Parts::SnapTicks` (the file) | `Model::Snapping.snap` / `.apply` |
+| `Model::Snapping.ticks`, `.tick_table` | `.increment`, `.enabled?`, `.describe` |
+| `Session#snap_ticks` and its epoch memo | the *Snap to increments* toggle |
+| `Layout::Input#snap_ticks`, `Layout#snap_segments` | the drag that lands on the grid |
+| `Metrics::SNAP_TICK_W / _MINOR / _MAJOR` | |
+| `MIN_TICK_SPACING_PX`, `TICK_CAP` | |
+| HUD layer 70 | |
+
+**The ruler and the snapping were one module on purpose** — a tick drawn at
+1200 mm that the drag then snapped to 1199.9 mm would be worse than no tick at
+all, so one owner held both. That reason retires with the ruler: the two halves
+cannot disagree when there is one half left.
+
+Layer 70 joins 80 as a deliberate gap. The z numbers are shared with the hit
+registry, and renumbering a published order to close a hole is how two lists
+quietly stop agreeing (D43).
+
+Asserted as an absence at the level that matters — not "the file is gone", but
+that no part of the extension can produce a tick position, a segment to draw one
+with, or a constant to size one by. Plus the user-visible claim, painted:
+**turning snapping on changes nothing on screen**, compared draw call for draw
+call with it off.
+
+**A gate that caught the wrong thing.** My first painted-frame gate assumed "a
+big GL_LINES batch is a ruler" and failed on 234 points — which turned out to be
+the dimension text's own halo pass, glyph outlines, nothing to do with snapping.
+A shape heuristic guesses; a difference cannot. The gate compares two frames
+instead, and what the batches contain stopped mattering.
+
+Trips: a ruler reinstated in the HUD → 4 failures, from four different tests
+that were each counting something else.
+
+*Reversing it:* a grey comb under every measurement, drawn at a granularity the
+user did not ask to see and cannot read at any zoom that fits the object.
+
+---
+
+**D103 — Reload in place, without restarting SketchUp.**
+
+`HtuScalePlusPlus.reload!`, and *Extensions ▸ HTU Scale++ ▸ Reload (developer)*.
+It pops the tool, runs `shutdown`, `load`s all 60-odd files, drops every memo,
+rewires the injected hooks and rebinds the active model.
+
+**`load`, not `Sketchup.require`** — require remembers what it has seen and a
+second call is a no-op, which is the exact opposite of the point. Gated by
+replacing a method in memory and proving it is gone again afterwards: a count of
+files reloaded would have been the same either way, and the trip that swapped
+`load` for `require` produced 4 failures.
+
+**The menu is defended twice, and the trip found out which one matters.**
+Forcing `install_ui` to run again during a reload changed **nothing** — because
+`App::Menus.install` and `ContextMenu.install` are each idempotent on their own
+memo. So the rule is not "do not call install_ui"; it is that `forget_memos`
+must never clear THOSE two memos. They do not record a cache, they record that
+something was installed which SketchUp cannot uninstall. The gate now asserts
+that directly, and clearing them gives 1 failure.
+
+**`Actions.forget!` drops the dialog hook along with the registry**, and the
+default hook returns `false` rather than raising — so a reload that did not
+rewire would leave `Add...` opening nothing at all, silently. `wire_hooks` was
+split out of `install_ui` for exactly that, because a reload must redo the seams
+and must not redo the menu.
+
+Menu items keep working across a reload because every one of them calls through
+a CONSTANT — `Actions.invoke(id, session)` — resolved at click time. A block
+holding a captured Action object would go on running the code you just replaced.
+
+**It prints "already initialized constant", once per frozen constant, and that
+is not silenced.** The only switch is `$VERBOSE`, and both `rake verify` and
+`tc_syntax_27` reject a global variable anywhere in `src/` because a Warehouse
+reviewer greps for exactly that. A developer convenience is not worth a rule
+that exists to keep the extension shippable.
+
+**Before any Warehouse submission**, `:reload` goes in `WITHDRAWN` — one line,
+the same mechanism D85 used. Recorded here rather than in a release checklist
+nobody reads.
+
+Trips: `require` instead of `load` → 4 failures; hooks not rewired → 1; memos
+kept → 1; the install memos cleared → 1.
+
+*Reversing it:* restart SketchUp, reopen the model, reselect the object and
+re-enter the state that showed the bug, once per edit.
+
+---
+
+**D104 - The other ruler: the reference ghosts go too.**
+
+D102 deleted the snap ruler and reported the scale marks as gone. They were not.
+The user dragged a handle and the graduations were still there, because there
+were TWO rulers on the dimension shaft and I had only counted one: the snap
+ticks, and the reference ghosts of feature #12 - a tick at every nearby object's
+size, with a label on the ones that had room.
+
+D75 had already made the ghosts appear only while the user was dragging or had a
+dimension armed. That decision is why the defect survived a deletion aimed at
+exactly this: the marks were invisible on every idle frame and on every
+screenshot of one, and they came back at the only moment anyone was looking.
+
+So `render/parts/reference_ghosts.rb` is deleted, with `Layout#ghosts`,
+`Layout::Input#reference_values`, `Layout#aiming?`, the z-30 paint call, and
+`Palette::HEX[:snap_tick]` - which had outlived the ruler it coloured by two
+decisions, because a colour nothing asks for costs nothing and so nothing
+notices it.
+
+**`Model::ReferenceDims` STAYS, and so does the setting.** It has two consumers
+left: the snap candidates, and the favourites dialog's Referenced list. The
+measurement survives the marks. A drag still stops on a neighbour's size - the
+feature is now felt rather than seen, which is the same shape D102 left snapping
+in. `reference_dims_enabled`'s help text said "mark their sizes on the dimension
+lines" and now says what it actually does.
+
+`Layout::Input` lost a field, and that is the point rather than tidiness: the
+comment at the top of that Struct says a field copied there before anything
+reads it makes its Setting look consumed when it is not. Nothing read
+`reference_values` any more. `Snapping` never did - it asks Session directly,
+which is why deleting the renderer could not break the snap.
+
+Trips. The painted gate: a drag-only extra batch put back into `Hud.paint`
+-> 1 failure, and the diff is one `[1, 2]` appearing between an idle frame and a
+dragging one, which is the defect's exact shape. The absence gate, tripped
+twice because a single assertion firing first would have left the other
+unproven: re-declaring `Parts::ReferenceGhosts` -> 1 failure, and putting
+`:reference_values` back on `Input` -> 1 failure.
+
+The painted gate compares an idle frame with a dragging frame as a LIST OF
+BATCH SHAPES, not as a picture. Looking for "a batch of short parallel strokes"
+is the heuristic that caught the dimension text's halo pass during D102 and
+proved nothing. Its fixture builds a context with three siblings and asserts
+`session.reference_values` is non-empty first - without that the gate would pass
+on an extension that still drew every mark.
+
+*Reversing it:* fifteen grey graduations and nine numbers along the shaft, at
+the one moment the user is trying to read the number the shaft carries.
+
+---
+
+**D105 - Hovering a number says so.**
+
+Reported against a video of the reference tool: hover a dimension and the number
+gets a box around it while the grips step back. Ours did **nothing** - the
+pointer crossed a label and not one pixel changed. `active` (armed for typing)
+raised the LINE's alpha from 200 to 255 and left the number alone; hover was not
+read by `Parts::Dimensions` at all. The only feedback was the dwell tooltip,
+0.45 s later, near the cursor rather than on the thing being pointed at.
+
+Two changes, and they are the two halves of one sentence - *this is what you are
+pointing at*:
+
+**The box.** A rectangle in the axis colour at 1.5 LP, drawn between the label
+plate and the glyphs so it frames the number rather than crossing it. **It is
+the hit quad, corner for corner**, not a frame sized to the ink. The target has
+a floor (`DIM_HIT_MIN_W/H` = 30x18) so that a label reading `2'` stays clickable
+at four pixels wide, and a box drawn around the ink would be smaller than the
+region that answers - teaching the user to aim at a rectangle that is not the
+one that works. One rectangle, one meaning. Tripping it against `box_quad_lp`
+gives the ink box at 836..863 against a hit quad starting at 831.
+
+**The number does not move.** No size change, no colour change, no plate
+change - a label that redraws itself as you reach for it is a label you cannot
+read while aiming at it, and any of those would also mean the hit region moved
+under the cursor. Gated as three fields that must be identical hovered and not.
+
+**And the handles mute.** New `:muted` state, grey fill `#C2C8D0`, same dark
+outline. The pointer is on a number, so it is on none of the twenty-six squares,
+and a green set claiming to be the target while the user reads a measurement is
+the whole reason the reference's UI looked calmer in that clip.
+
+MUTED IS EMPHASIS, NOT A MODE: every handle keeps its hit region, so going from
+reading a number to grabbing a corner does not pass through a frame where
+nothing responds. A DRAG BEATS IT - a handle being dragged does not go grey
+because the pointer wandered over a label.
+
+`Handles` decides this by reading `input.hover_id` and asking whether it starts
+with `dim`, rather than being handed a flag from Layout. The ids are Layout's
+own - `:dim0`, `:dim1`, `:dim2` against `c0`, `f01`, `e000` - and a flag would be
+a second thing to keep in step with the registry, in the one place that already
+decides what a handle looks like.
+
+THE WIRE, again: `hover_id` is a registry id and `hovered` is a field on a
+placement, joined by a single line in `Dimensions.build`. That is the fifth
+time this shape has appeared (D91, D93, D95, D96, D99) and it is gated on its
+own, because neither side's unit test can see it. Trip: assigning `false` there
+-> 2 failures.
+
+Trips: the wire -> 2; the box drawn on the ink -> 1; muting removed -> 2.
+
+*Reversing it:* a number that can be clicked and typed into, with nothing on
+screen that says so until a tooltip appears half a second later somewhere else.
+
+---
+
 ## Open
 
 **O1 — Single target, or multi-selection?**

@@ -84,11 +84,8 @@ module HtuScalePlusPlus
     def install_ui
       return false if @ui_installed
 
-      Dialogs::Host.resolver = -> { Session.for(Sketchup.active_model) }
-      Interact::Actions.dialogs = { :open => ->(kind) { Dialogs::Host.open(kind) },
-                                    :open? => ->(kind) { Dialogs::Host.open?(kind) } }
+      wire_hooks
       guard('Menus.install') { App::Menus.install }
-      guard('Toolbar.install') { App::Toolbar.install }
       guard('ContextMenu.install') do
         Interact::ContextMenu.install { Session.for(Sketchup.active_model) }
       end
@@ -97,6 +94,99 @@ module HtuScalePlusPlus
 
     def ui_installed?
       @ui_installed ? true : false
+    end
+
+    # The injected seams, SEPARATE from install_ui because a reload has to redo
+    # them and must not redo the menu. `Actions.forget!` drops the dialog hook
+    # along with the registry, so a reload that skipped this would leave
+    # `Add...` opening nothing at all — silently, since the default hook
+    # returns false rather than raising.
+    def wire_hooks
+      Dialogs::Host.resolver = -> { Session.for(Sketchup.active_model) }
+      Interact::Actions.dialogs = {
+        # The context is how a dialog opened FROM a gesture learns what the
+        # gesture was about — which dimension was right-clicked (D99). L5 has
+        # the answer and may not name L6, so it travels through here.
+        :open => ->(kind, context = nil) { Dialogs::Host.open(kind, context) },
+        :open? => ->(kind) { Dialogs::Host.open?(kind) }
+      }
+      true
+    end
+
+    # RELOAD THE WHOLE EXTENSION IN PLACE (D103).
+    #
+    # Development only, and it exists because the alternative is restarting
+    # SketchUp — which means reopening the model, reselecting the object and
+    # re-entering the state that showed the bug.
+    #
+    # WHAT IT MUST NOT DO IS REINSTALL THE UI. SketchUp cannot remove a menu
+    # item or a context-menu handler, so two installs leave two of every menu
+    # entry until restart — and three after the next reload.
+    #
+    # That is defended TWICE, which the trip proved: forcing `install_ui` to run
+    # again changed nothing, because `App::Menus.install` and
+    # `ContextMenu.install` are each idempotent on their own memo. So the real
+    # rule is not "do not call install_ui" — it is that `forget_memos` must
+    # never clear THOSE two memos. They do not record a cache; they record that
+    # something was installed which cannot be uninstalled.
+    #
+    # The menu items themselves keep working because every one of them calls
+    # through a CONSTANT — `Actions.invoke(id, session)` — resolved at click
+    # time. A block that had captured an Action object would go on running the
+    # code you just replaced.
+    #
+    # @return [Integer, false] how many files were reloaded
+    def reload!
+      guard('reload.tool') { Sketchup.active_model.select_tool(nil) }
+      shutdown
+      count = reload_files
+      forget_memos
+      wire_hooks
+      App::ModelBinding.attach(Sketchup.active_model)
+      Log.info("reload #{PLUGIN_VERSION} — #{count} files")
+      count
+    rescue StandardError => e
+      Log.exception('HtuScalePlusPlus.reload!', e)
+      false
+    end
+
+    # `load`, not `Sketchup.require`: require remembers what it has seen and a
+    # second call is a no-op, which is the exact opposite of what is wanted
+    # here.
+    #
+    # THIS PRINTS "already initialized constant" — once per frozen constant in
+    # the extension, which is a lot. That is expected and it is not silenced:
+    # the only switch that would silence it is `$VERBOSE`, `rake verify` and
+    # `tc_syntax_27` both reject a global variable anywhere in src/ because a
+    # Warehouse reviewer greps for exactly that, and a developer convenience is
+    # not worth a rule that exists to keep the extension shippable. Scroll past
+    # them; the line that matters is the one that is not a warning.
+    def reload_files
+      FILES.each { |name| load "#{File.join(PATH, name)}.rb" }
+      FILES.size
+    end
+
+    # Every memo in the extension, because a memo built by the old code is the
+    # one thing a reload cannot see. NOT `ContextMenu.forget!` and NOT
+    # `@ui_installed`: those two record that something was installed which
+    # cannot be uninstalled, and clearing them is how you get two of it.
+    def forget_memos
+      Settings.forget_cache!
+      Settings.load!
+      Session.reset_all!
+      App::Commands.forget!
+      App::ModelBinding.forget!
+      Interact::Actions.forget!
+      Interact::Cursors.forget!
+      Interact::Modifiers.forget!
+      Dialogs::Host.forget!
+      Dialogs::AddSizesDialog.forget!
+      Model::Baseline.clear_memo!
+      Model::Applier.forget_all!
+      Model::Favorites.forget!
+      Render::Text::Renderer.forget!
+      Render::Repaint.reset!
+      true
     end
 
     def install_app_observer

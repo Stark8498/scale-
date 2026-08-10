@@ -35,13 +35,22 @@ module HtuScalePlusPlus
 
       # --- structure --------------------------------------------------------
       halo:        '#FFFFFF', # pass 1 of every two-pass stroke
-      # The silhouette's own halo is DARK, not white. Amber on white viewport
+      # The silhouette's own halo is DARK, not white. Yellow on white viewport
       # under a white halo is two invisible strokes stacked; this is the one
-      # place the two-pass technique has to invert to keep working.
+      # place the two-pass technique has to invert to keep working — and the
+      # move from amber to yellow (D86) makes that inversion matter MORE, not
+      # less, because yellow is the brighter of the two.
       bbox_halo:   '#12161C',
       outline:     '#1A1D21',
-      selection:   '#FFB020', # bounding-box silhouette; amber, clear of R/G/B
+      # Bounding-box silhouette. Yellow, on the product owner's instruction
+      # (D86); previously amber #FFB020. Still clear of all three axis hues,
+      # which is the constraint this colour actually has to satisfy.
+      selection:   '#FFE800',
       leader:      '#9AA0A6', # dotted handle leader lines
+      # The plate under a dimension number (D87). Opaque, not a tint: the label
+      # now sits over the object, and a translucent plate over a dark face is a
+      # grey smear with a number somewhere in it.
+      label_plate: '#FFFFFF',
 
       # --- handle disc ------------------------------------------------------
       # GREEN, and deliberately not our green #2 (axis_y, #2F9E44). A handle and
@@ -58,11 +67,16 @@ module HtuScalePlusPlus
       # violet is still reserved for hover and drag, where it says "this one".
       handle_fill:  '#35D06A',
       handle_edge:  '#12161C', # ring outline and cross, on every state
+      # Handles while the pointer is on a dimension NUMBER (D105). Still there,
+      # still clickable, just not claiming to be what you are aiming at. Grey
+      # rather than transparent: twenty-six half-visible squares read as a
+      # rendering fault, twenty-six grey ones read as a set that is resting.
+      handle_muted: '#C2C8D0',
 
-      # --- snapping ---------------------------------------------------------
-      # Neutral, not accented: the ticks are a graduation on a rule, and a rule
-      # whose graduations shout is a worse rule.
-      snap_tick:   '#5F6570',
+      # `snap_tick` lived here until D104. It outlived the ruler it coloured by
+      # two decisions, because a colour nothing asks for costs nothing and so
+      # nothing notices it. Swept with the ghost ticks, which were the last
+      # graduations on any shaft.
 
       # --- tooltip ----------------------------------------------------------
       # Dark tooltip on purpose: a light tooltip disappears against SketchUp's
@@ -76,7 +90,10 @@ module HtuScalePlusPlus
     # several opacities without duplicating its hex.
     ALPHA = {
       dim_inactive: 200, # dimensions not currently being edited
-      bbox_halo: 165     # dark enough to separate, light enough not to read as a stroke
+      bbox_halo: 165,    # dark enough to separate, light enough not to read as a stroke
+      axis_hint: 130,    # the orientation triad: readable, never mistaken for a dimension
+      leader: 90,        # a handle's dotted tether — it explains, it does not announce
+      leader_dot: 110    # and the anchor it points back to
     }.freeze
 
     # Two-pass halo stroke ratios. Measured from the reference product's own icon

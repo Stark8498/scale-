@@ -30,7 +30,13 @@ module HtuScalePlusPlus
 
     # --- dimensions (features #3, #10, #11) ----------------------------------
     define :show_dimensions,         :bool,   true
-    define :dim_text_size,           :enum,   'medium',   :values => %w[small medium large]
+    # 'small' (12 LP), not 'medium', on the product owner's instruction (D88).
+    # 12 is the documented legibility floor for Nunito Bold under a halo pass —
+    # and the number now sits on an opaque plate, which is a kinder ground than
+    # a halo over model geometry, so the floor has more margin than when it was
+    # set. Note this default is the ONLY way a user gets it while the settings
+    # dialog is withdrawn (D85).
+    define :dim_text_size,           :enum,   'small',    :values => %w[small medium large]
 
     # --- handles (feature #6) ------------------------------------------------
     define :handles_visible,         :bool,   true

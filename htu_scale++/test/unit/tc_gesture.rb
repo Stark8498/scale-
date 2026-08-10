@@ -186,8 +186,11 @@ class TcGesture < Minitest::Test
   # captured at begin_gesture and first-write-wins — capturing at commit time
   # records the already-scaled matrix and makes Reset a permanent no-op that
   # survives save and reload.
+  # The fixture is DELIBERATELY large: a 70 px drag on the 10x4x2 box leaves it
+  # 22 x 9 x 4 pixels on screen, at which size D100 correctly collapses the set
+  # to two handles and `c7` no longer exists to grab.
   def test_the_baseline_is_captured_before_the_first_drag
-    group = select_group
+    group = select_group(:max => [100, 40, 20])
     original = group.transformation.to_a.dup
     arm!
     handle = handle_by(:c0)

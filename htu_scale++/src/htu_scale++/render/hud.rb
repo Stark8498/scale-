@@ -13,17 +13,17 @@ module HtuScalePlusPlus
     # uses, so what looks clickable is clickable):
     #
     #   10 silhouette
+    #   15 the target's own axis triad             (D92)
     #   20 handle leaders + anchor dots          (M4)
-    #   30 reference-dimension ghosts            (M7)
     #   40 extension lines + shafts + arrowheads (M4)
     #   50 dimension text + active-dimension box (M4/M6)
     #   60 handle cube glyphs, far to near       (M4)
-    #   70 snap ticks                            (M5)
     #   90 tooltip                               (M5)
     #
-    # 80 was the pet toolbar and is deliberately left as a gap (D43): the
-    # numbers are shared with the hit registry, and renumbering a published
-    # z-order to close a hole is how two lists quietly stop agreeing.
+    # 30 was the reference ghosts, 70 the snap ruler and 80 the pet toolbar; all
+    # three are deliberately left as gaps (D43, D102, D104): the numbers are
+    # shared with the hit registry, and renumbering a published z-order to close
+    # a hole is how two lists quietly stop agreeing.
     #
     # Exactly one drawer per frame: the Tool draws when session.tool_state is
     # :active, the Overlay draws otherwise (including while the tool is
@@ -61,13 +61,12 @@ module HtuScalePlusPlus
           Parts::Silhouette.paint(canvas, layout.silhouette_segments)     # 10
           return if mode == :passive
 
+          Parts::Axes.paint(canvas, layout.axes)                          # 15
           Parts::Handles.paint_leaders(canvas, layout.handles)            # 20
-          Parts::ReferenceGhosts.paint(canvas, layout.ghosts)             # 30
           Parts::Dimensions.paint_lines(canvas, layout.dims)              # 40
           Parts::Dimensions.paint_text(canvas, layout.dims,               # 50
                                        layout.text_size)
           Parts::Handles.paint(canvas, layout.handles)                    # 60
-          Parts::SnapTicks.paint(canvas, layout.snap_segments)            # 70
           Parts::Tooltip.paint(canvas, layout.tooltip)                    # 90
           nil
         end

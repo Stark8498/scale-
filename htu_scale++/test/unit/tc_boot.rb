@@ -48,7 +48,6 @@ class TcBoot < Minitest::Test
       Model::Baseline Model::Target Model::TargetResolver Model::Solver
       Model::Applier Model::ReferenceDims Model::Favorites Model::FavoritesCsv
       Render::Text::Flatten Render::Text::Tess Render::Text::Cache
-      Render::Parts::ReferenceGhosts
       Interact::OverlayInstaller Interact::ScaleOverlay
       Dialogs::Host Dialogs::SettingsDialog Dialogs::FavoritesDialog
       App::Observers App::ModelBinding
@@ -78,14 +77,86 @@ class TcBoot < Minitest::Test
     assert_equal(wanted, submenu.titles)
   end
 
-  def test_the_toolbar_was_built_and_restored
-    bar = BOOT_TOOLBARS.find { |t| t.name == HtuScalePlusPlus::PLUGIN_NAME }
-    refute_nil(bar, 'no toolbar')
-    wanted = HtuScalePlusPlus::Interact::Actions::TOOLBAR.compact.size
-    assert_equal(wanted, bar.commands.size)
-    # restore() exactly once. Calling it again re-shows a toolbar the user just
-    # closed, every launch, and there is no setting that stops it.
-    assert_equal(1, bar.restores)
+  # ------------------------------------------------------- reload (D103)
+
+  # THE THING A RELOAD MUST NOT DO. SketchUp cannot remove a menu item or a
+  # context-menu handler, so reinstalling either leaves two of everything until
+  # restart — and three after the next reload.
+  #
+  # It survives because `@ui_installed` is an instance variable of the module
+  # OBJECT and `load` re-executes a file's body without touching them. That is
+  # load-bearing rather than lucky, so it is asserted.
+  def test_a_reload_does_not_install_the_menu_a_second_time
+    # Installed HERE rather than read off the boot-time snapshot: HtuTest.reset!
+    # clears UI state between cases, so the menu boot built is long gone by the
+    # time this runs in the full suite.
+    submenu = HtuScalePlusPlus::App::Menus.install
+    HtuScalePlusPlus::Interact::ContextMenu.install { nil }
+    before = submenu.items.size
+    handlers = UI.context_menu_handlers.size
+    assert(HtuScalePlusPlus.reload!)
+    assert(HtuScalePlusPlus.ui_installed?, 'the reload forgot that the UI is up')
+    after = UI.menu('Extensions').submenus[HtuScalePlusPlus::PLUGIN_NAME].items.size
+    assert_equal(before, after, 'the menu was installed twice')
+    assert_equal(handlers, UI.context_menu_handlers.size, 'a second context-menu handler')
+    # THE RULE UNDER IT, asserted directly. Forcing `install_ui` to run again
+    # changes nothing — both installs are idempotent on their own memo — so
+    # what actually protects the menu is that the reload leaves those two memos
+    # alone. A memo cleared here is a duplicate menu on the next install.
+    assert_same(submenu, HtuScalePlusPlus::App::Menus.install,
+                'the reload dropped the memo that stops a second menu')
+    assert(HtuScalePlusPlus::Interact::ContextMenu.installed?,
+           'the reload forgot that the context-menu handler is already attached')
+  end
+
+  # `Actions.forget!` drops the dialog hook along with the registry, and the
+  # default hook returns false rather than raising — so a reload that did not
+  # rewire would leave `Add...` opening nothing, silently.
+  def test_a_reload_rewires_the_injected_hooks
+    HtuScalePlusPlus::Interact::Actions.forget!
+    assert(HtuScalePlusPlus.reload!)
+    opened = HtuScalePlusPlus::Interact::Actions.dialogs[:open].call(:add_sizes, :axis => 1)
+    assert(opened, 'the dialog hook was not rewired')
+    refute_nil(HtuScalePlusPlus::Dialogs::Host.session, 'the session resolver was not rewired')
+  end
+
+  # A memo built by the old code is the one thing a reload cannot see through.
+  def test_a_reload_drops_the_memos
+    registry = HtuScalePlusPlus::Interact::Actions.registry
+    assert(HtuScalePlusPlus.reload!)
+    refute_same(registry, HtuScalePlusPlus::Interact::Actions.registry,
+                'the action registry is still the one the old code built')
+  end
+
+  def test_a_reload_reloads_every_file_and_says_how_many
+    assert_equal(HtuScalePlusPlus::FILES.size, HtuScalePlusPlus.reload!)
+  end
+
+  # ...and the count is not the gate. `Sketchup.require` would return the same
+  # number and reload NOTHING, because require remembers what it has seen. This
+  # proves the source was actually re-read: a method replaced in memory is gone
+  # again afterwards.
+  def test_a_reload_really_re_reads_the_source
+    HtuScalePlusPlus::Units.define_singleton_method(:format) { |_inches| 'PATCHED' }
+    assert_equal('PATCHED', HtuScalePlusPlus::Units.format(1.0))
+    HtuScalePlusPlus.reload!
+    refute_equal('PATCHED', HtuScalePlusPlus::Units.format(1.0),
+                 'the files were never re-read')
+  end
+
+  # The active model has to come back bound, or the HUD is dead until the user
+  # switches models.
+  def test_a_reload_leaves_the_active_model_bound
+    assert(HtuScalePlusPlus.reload!)
+    refute_nil(HtuScalePlusPlus::Session.for(Sketchup.active_model))
+  end
+
+  # D101. Boot must not create one — asserted against the toolbars that existed
+  # AT BOOT, because that is the moment the button would have appeared and no
+  # later state can tell you whether it did.
+  def test_boot_built_no_toolbar
+    assert_empty(BOOT_TOOLBARS.select { |t| t.name == HtuScalePlusPlus::PLUGIN_NAME },
+                 'the toolbar is back')
   end
 
   # ONE AppObserver, process-wide. A second would bind every model twice, which
@@ -103,11 +174,57 @@ class TcBoot < Minitest::Test
   end
 
   # A dialog is L6 and the registry that opens it is L5, so boot injects the
-  # hook. If it forgot, the menu item would be there and do nothing.
+  # hook. If it forgot, a dialog menu item would be there and do nothing.
+  #
+  # Still asserted while the two dialog actions are WITHDRAWN (D85), because
+  # the injection is what has to survive the withdrawal intact — the day the
+  # ids go back into `Actions::WITHDRAWN`'s empty array, this is the wiring
+  # they land on, and a plumbing regression in between would be invisible.
   def test_boot_wired_the_dialogs_to_the_command_registry
     refute(HtuScalePlusPlus::Interact::Actions.dialogs[:open?].call(:settings))
-    assert(HtuScalePlusPlus::Interact::Actions[:settings])
-    assert(HtuScalePlusPlus::Interact::Actions[:favorites])
+    assert(HtuScalePlusPlus::Dialogs::Host.respond_to?(:open))
+  end
+
+  # WITHDRAWN has to mean unreachable, not just unlisted. An id left in the
+  # registry is still `Actions.invoke`-able from a shortcut, from the Ruby
+  # console, and from any surface added later.
+  def test_the_withdrawn_dialog_actions_are_reachable_from_nowhere
+    actions = HtuScalePlusPlus::Interact::Actions
+    refute_empty(actions::WITHDRAWN)
+    actions::WITHDRAWN.each do |id|
+      assert_nil(actions[id], "#{id} is still in the registry")
+      refute(actions.invoke(id, nil), "#{id} still runs")
+      actions.surfaces.each do |surface, list|
+        refute_includes(list, id, "#{id} is still on the #{surface}")
+      end
+      assert_nil(HtuScalePlusPlus::App::Commands.command(id), "#{id} still has a command")
+    end
+  end
+
+  # Withdrawing an id leaves a hole where a separator used to make sense. The
+  # install loops swallow the artefacts, so this can only ever be caught by
+  # looking at the data itself.
+  def test_no_surface_carries_a_stray_separator
+    HtuScalePlusPlus::Interact::Actions.surfaces.each do |name, list|
+      refute_nil(list.first, "#{name} starts with a separator")
+      refute_nil(list.last, "#{name} ends with a separator")
+      list.each_cons(2) do |a, b|
+        refute(a.nil? && b.nil?, "#{name} has two separators in a row")
+      end
+    end
+  end
+
+  # The code is withdrawn, not deleted — that is what makes it one line to
+  # restore. If someone "cleans up" by deleting the dialogs, this fails and
+  # they have to make that a decision instead of a side effect.
+  def test_the_withdrawn_dialogs_are_still_built_and_still_shipped
+    assert(HtuScalePlusPlus::FILES.include?('dialogs/settings_dialog'))
+    assert(HtuScalePlusPlus::FILES.include?('dialogs/favorites_dialog'))
+    assert(HtuScalePlusPlus::Dialogs.const_defined?(:SettingsDialog))
+    assert(HtuScalePlusPlus::Dialogs.const_defined?(:FavoritesDialog))
+    %w[settings.html favorites.html].each do |page|
+      assert(File.exist?(File.join(HtuScalePlusPlus::PATH, 'assets', 'html', page)), page)
+    end
   end
 
   def test_one_context_menu_handler_and_only_one
@@ -198,7 +315,7 @@ class TcBoot < Minitest::Test
     # Every key degraded to its declared default rather than to nil, so the
     # rest of the extension still has valid values to work with.
     assert_equal('free', HtuScalePlusPlus::Settings.axis_lock)
-    assert_equal('medium', HtuScalePlusPlus::Settings.dim_text_size)
+    assert_equal('small', HtuScalePlusPlus::Settings.dim_text_size)
   ensure
     Sketchup.raise_on_read_default = false
     HtuScalePlusPlus.instance_variable_set(:@booted, true)

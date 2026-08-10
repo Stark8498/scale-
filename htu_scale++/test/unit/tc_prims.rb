@@ -99,59 +99,45 @@ class TcPrims < Minitest::Test
     assert_in_delta(100.0, triangle_area_sum(flat))
   end
 
-  # ---------------------------------------------------------------- arrows
+  # ---------------------------------------------------------- handle glyph
 
-  def test_an_arrowhead_points_where_it_is_told
-    flat = Prims.arrow_tris([100.0, 100.0], [1.0, 0.0], 8.0, 3.0)
-    assert_equal(6, flat.size)
-    assert_equal([100.0, 100.0], flat.first(2), 'the tip is the first vertex')
-    assert_in_delta(92.0, flat[2])
-    assert_in_delta(92.0, flat[4])
-    assert_in_delta(8.0 * 6.0 / 2.0, triangle_area_sum(flat))
-  end
-
-  def test_an_unnormalised_direction_is_normalised
-    long = Prims.arrow_tris([0.0, 0.0], [50.0, 0.0], 8.0, 3.0)
-    unit = Prims.arrow_tris([0.0, 0.0], [1.0, 0.0], 8.0, 3.0)
-    assert_equal(unit, long)
-  end
-
-  # A zero direction vector produces NaN through normalisation, and one NaN
-  # reaching draw2d raises every frame and trips the breaker that draws
-  # EVERYTHING. It has to die here.
-  def test_a_degenerate_arrow_yields_nothing_rather_than_nan
-    assert_empty(Prims.arrow_tris([0.0, 0.0], [0.0, 0.0], 8.0, 3.0))
-    assert_empty(Prims.arrow_tris([Float::NAN, 0.0], [1.0, 0.0], 8.0, 3.0))
-  end
-
-  # ------------------------------------------------------------ disc glyph
-
-  def test_the_disc_glyph_has_a_fill_a_ring_and_a_cross
-    glyph = Prims.disc_glyph(100.0, 100.0, 12.0, 16)
-    assert_equal(16 * 6, glyph[:fill].size, '16 triangles x 6 floats')
-    assert_equal(16 * 4, glyph[:outline].size, 'closed ring: 16 segments x 4 floats')
-    assert_equal(8, glyph[:spokes].size, '2 spokes x 4 floats')
+  # Fill and outline, and NOTHING else. The crosshair went in D86: at
+  # HANDLE_SIZE 9 it read as dirt on the screen rather than as a mark.
+  def test_the_handle_glyph_is_a_fill_and_an_outline_with_no_crosshair
+    glyph = Prims.handle_glyph(100.0, 100.0, 12.0)
+    assert_equal(%i[fill outline], glyph.keys.sort_by(&:to_s))
+    assert_equal(2 * 6, glyph[:fill].size, '2 triangles x 6 floats')
+    assert_equal(4 * 4, glyph[:outline].size, 'closed square: 4 segments x 4 floats')
     assert(glyph[:fill].all? { |v| v.finite? })
   end
 
-  # `size` is the DIAMETER, and both spokes span it: a cross inset inside the
-  # disc reads as a speck rather than a crosshair.
-  def test_the_disc_is_centred_and_sized_as_asked
-    glyph = Prims.disc_glyph(50.0, 60.0, 20.0, 32)
+  # A SQUARE, not the hexagon of D86 and not the disc before it (D90). Asserted
+  # on the geometry rather than on a segment count, so no constant can be
+  # changed to make a rounder glyph pass this.
+  def test_a_handle_is_a_square
+    glyph = Prims.handle_glyph(0.0, 0.0, 10.0)
+    corners = glyph[:outline].each_slice(4).map { |x, y, _x2, _y2| [x, y] }
+    assert_equal(4, corners.size, 'four sides')
+    assert_equal([[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]].sort,
+                 corners.sort)
+    # Every side axis-aligned: a rotated square would read as a diamond.
+    glyph[:outline].each_slice(4) do |x1, y1, x2, y2|
+      assert((x1 - x2).abs < 1.0e-9 || (y1 - y2).abs < 1.0e-9, 'side is not axis-aligned')
+    end
+  end
+
+  # `size` is the full EDGE LENGTH, and the fill must actually cover the
+  # outline it is drawn under, or the handle is a hollow frame with the
+  # viewport showing through the middle.
+  def test_the_glyph_is_centred_and_sized_as_asked
+    glyph = Prims.handle_glyph(50.0, 60.0, 20.0)
     xs = glyph[:outline].each_slice(2).map(&:first)
     ys = glyph[:outline].each_slice(2).map(&:last)
     assert_in_delta(50.0, (xs.min + xs.max) / 2.0)
     assert_in_delta(60.0, (ys.min + ys.max) / 2.0)
-    assert_in_delta(20.0, xs.max - xs.min, 0.1)
-    assert_in_delta(20.0, ys.max - ys.min, 0.1)
-    assert_equal([40.0, 60.0, 60.0, 60.0, 50.0, 50.0, 50.0, 70.0], glyph[:spokes])
-  end
-
-  # The fill must actually cover the ring it is drawn under, or the handle is a
-  # coloured annulus with the viewport showing through the middle.
-  def test_the_fill_area_is_the_disc_it_claims_to_be
-    glyph = Prims.disc_glyph(0.0, 0.0, 20.0, 64)
-    assert_in_delta(Math::PI * 100.0, triangle_area_sum(glyph[:fill]), 1.0)
+    assert_in_delta(20.0, xs.max - xs.min)
+    assert_in_delta(20.0, ys.max - ys.min)
+    assert_in_delta(400.0, triangle_area_sum(glyph[:fill]))
   end
 
   # -------------------------------------------------------------- box edges

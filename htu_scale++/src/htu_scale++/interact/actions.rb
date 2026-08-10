@@ -40,28 +40,65 @@ module HtuScalePlusPlus
       ORIGINS = { :origin_handle => 'handle', :origin_opposite => 'opposite',
                   :origin_center => 'center' }.freeze
 
+      # TEMPORARILY WITHDRAWN — empty this array to restore the features.
+      #
+      # The two HtmlDialogs are the only part of this extension that NEITHER
+      # test tier can see. Risk #8 is a dialog that works perfectly when
+      # installed from source and fails only inside the encrypted `.rbz`; risk
+      # #12 is what CEF does on SU2023. Tier 1 and Tier 2 both run from source,
+      # so both are blind to exactly this. Withdrawing the two entry points at
+      # the product owner's request takes both blind spots off the shipped
+      # surface (D85).
+      #
+      # NOTHING IS DELETED. `Dialogs::Host`, both dialog classes and their HTML
+      # still load and still ship — they are simply unreachable, so the change
+      # is one line to undo and cannot rot in the meantime.
+      #
+      # Filtered out of `registry`, not just out of the surfaces: an id dropped
+      # from a menu but left in the registry is still `invoke`-able from the
+      # console and from any surface added later, and "withdrawn" has to mean
+      # withdrawn. The surfaces are filtered TOO, so `surfaces` keeps its own
+      # guarantee that every id it names exists.
+      WITHDRAWN = %i[favorites settings].freeze
+
+      # Drop the withdrawn ids AND tidy the separators they leave behind.
+      #
+      # `App::Menus` already collapses stray separators while
+      # building, so this is not what keeps the UI clean — it keeps the CONSTANT
+      # clean. A list that reads `..., :reset, nil]` invites the next reader to
+      # conclude the toolbar ends with a divider, and the honest place to answer
+      # that is the data, not a loop three files away.
+      def self.live(ids)
+        out = []
+        ids.reject { |id| WITHDRAWN.include?(id) }.each do |id|
+          next if id.nil? && (out.empty? || out.last.nil?)
+
+          out << id
+        end
+        out.pop while !out.empty? && out.last.nil?
+        out.freeze
+      end
+
       # What the toolbar carries, in order. `nil` is a separator. Deliberately
       # shorter than the menu: a toolbar is a set of things worth one click, not
       # an index of the feature list.
-      TOOLBAR = [
-        :activate, nil,
-        :axis_free, :axis_x, :axis_y, :axis_z, :axis_xyz, nil,
-        :toggle_snap, :toggle_dimensions, nil,
-        :scale_to_parent, :reset, nil,
-        :favorites
-      ].freeze
+      # `TOOLBAR` lived here until D101 and is DELETED rather than emptied. Every
+      # button on it — Scale, the five axis locks, snap, dimensions, scale to
+      # parent, reset — is on the menu and most are on the right-click menu too,
+      # so the surface carried nothing of its own. An empty list left behind
+      # would have been a surface the code still believed in.
 
-      MENU = [
-        :activate, nil,
-        :axis_free, :axis_x, :axis_y, :axis_z, :axis_xyz, nil,
-        :origin_handle, :origin_opposite, :origin_center, nil,
-        :toggle_dimensions, :toggle_handles, :toggle_tooltips, :toggle_snap,
-        :toggle_reference, nil,
-        :scale_to_parent, :reset, nil,
-        :toggle_native_scale, nil,
-        :favorites, :settings, nil,
-        :diagnostics
-      ].freeze
+      MENU = live([
+                    :activate, nil,
+                    :axis_free, :axis_x, :axis_y, :axis_z, :axis_xyz, nil,
+                    :origin_handle, :origin_opposite, :origin_center, nil,
+                    :toggle_dimensions, :toggle_handles, :toggle_tooltips, :toggle_snap,
+                    :toggle_reference, nil,
+                    :scale_to_parent, :reset, nil,
+                    :toggle_native_scale, nil,
+                    :favorites, :settings, nil,
+                    :diagnostics, :reload
+                  ])
 
       # The right-click menu, which appears ON the object being scaled: only
       # what is worth doing without moving the cursor away.
@@ -73,9 +110,20 @@ module HtuScalePlusPlus
       ].freeze
 
       class << self
-        # @return [Hash{Symbol=>Action}] insertion-ordered
+        # @return [Hash{Symbol=>Action}] insertion-ordered, WITHDRAWN removed.
+        #   Everything that can reach an action — `[]`, `invoke`, `enabled?`,
+        #   `App::Commands` — comes through here, so a withdrawn id is not
+        #   merely hidden from a menu but genuinely unreachable.
         def registry
-          @registry ||= build_registry
+          @registry ||= defined_actions.reject { |id, _| WITHDRAWN.include?(id) }
+        end
+
+        # Including the withdrawn ones. Exists for `icon_bases`: the artwork of
+        # a withdrawn action is deliberately KEPT so restoring the feature is
+        # still one line, and `rake icons:verify` has to know that on purpose
+        # rather than report it as artwork nobody asked for.
+        def defined_actions
+          @defined_actions ||= build_registry
         end
 
         def [](id)
@@ -89,11 +137,11 @@ module HtuScalePlusPlus
         # Every id any surface names must exist. A typo in TOOLBAR would
         # otherwise be a button that silently is not there.
         def surfaces
-          { :toolbar => TOOLBAR, :menu => MENU, :context => CONTEXT }
+          { :menu => MENU, :context => CONTEXT }
         end
 
         def icon_bases
-          registry.values.map(&:icon).compact.uniq.sort
+          defined_actions.values.map(&:icon).compact.uniq.sort
         end
 
         # @return [Boolean] whether the action ran
@@ -135,7 +183,8 @@ module HtuScalePlusPlus
         # Third instance of this inversion, after App::Commands#resolver= and
         # Dialogs::Host#resolver= — see docs/decisions.md D66.
         def dialogs
-          @dialogs ||= { :open => ->(_kind) { false }, :open? => ->(_kind) { false } }
+          @dialogs ||= { :open => ->(_kind, _context = nil) { false },
+                         :open? => ->(_kind) { false } }
         end
 
         def dialogs=(hooks)
@@ -168,6 +217,7 @@ module HtuScalePlusPlus
         # Test seam and development reload.
         def forget!
           @registry = nil
+          @defined_actions = nil
           @dialogs = nil
           self
         end
@@ -195,8 +245,12 @@ module HtuScalePlusPlus
                           'Show the hint that appears over a dimension label', nil,
                           -> { Settings.tooltips_visible },
                           -> { Settings.tooltips_visible = !Settings.tooltips_visible }))
-          add(out, toggle(:toggle_reference, 'Show nearby sizes',
-                          'Mark the sizes of nearby objects on the dimension lines', nil,
+          # NOT 'Show nearby sizes' any more (D104). Nothing is shown: the marks
+          # on the dimension lines are gone and what is left is the measurement,
+          # which feeds the snap and the favourites dialog. A menu item that
+          # says 'Show' and shows nothing is a defect the user reads as one.
+          add(out, toggle(:toggle_reference, 'Measure nearby sizes',
+                          'Measure nearby objects so a drag can snap to their sizes', nil,
                           -> { Settings.reference_dims_enabled },
                           -> { Settings.reference_dims_enabled = !Settings.reference_dims_enabled }))
           # ON THE MENU, deliberately, and not only in the settings dialog. We
@@ -217,6 +271,7 @@ module HtuScalePlusPlus
                                  'open the saved dimensions list'))
           add(out, dialog_action(:settings, 'Settings…', 'open the settings'))
           add(out, diagnostics_action)
+          add(out, reload_action)
           out
         end
 
@@ -367,6 +422,30 @@ module HtuScalePlusPlus
             :status => "#{PLUGIN_NAME}: #{what}",
             :checked => ->(_session) { dialogs[:open?].call(kind) },
             :run => ->(_session) { dialogs[:open].call(kind) }
+          )
+        end
+
+        # DEVELOPMENT ONLY, and it ships in the menu on purpose while the tool
+        # is still being built — the alternative is restarting SketchUp, which
+        # means reopening the model, reselecting the object and re-entering the
+        # state that showed the bug (D103).
+        #
+        # It goes in `WITHDRAWN` before any Warehouse submission, which is one
+        # line and the same mechanism D85 used. Recorded here rather than in a
+        # release checklist nobody reads.
+        def reload_action
+          Action.new(
+            :id => :reload, :label => 'Reload (developer)', :kind => :command,
+            :status => "#{PLUGIN_NAME}: reload the extension in place, without restarting",
+            :run => lambda { |_session|
+              count = HtuScalePlusPlus.reload!
+              Sketchup.status_text = if count
+                                       "#{PLUGIN_NAME}: reloaded #{count} files"
+                                     else
+                                       "#{PLUGIN_NAME}: reload failed — see the log"
+                                     end
+              count ? true : false
+            }
           )
         end
 

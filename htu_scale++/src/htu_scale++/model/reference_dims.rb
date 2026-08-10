@@ -10,10 +10,13 @@ module HtuScalePlusPlus
     # predict the cost of, and "every group in the model" on a real file is
     # tens of thousands of definition lookups inside a draw callback.
     #
-    # Three consumers, one computation: the snap candidates (`Snapping`), the
-    # ghost ticks on the dimension shafts (`Parts::ReferenceGhosts`) and the
-    # dialog's Referenced list. Computing it three times would be three chances
-    # to disagree about what "nearby" means.
+    # Two consumers, one computation: the snap candidates (`Snapping`) and the
+    # dialog's Referenced list. Computing it twice would be two chances to
+    # disagree about what "nearby" means.
+    #
+    # There was a third until D104 — the ghost ticks drawn on the dimension
+    # shafts. The measurement survived the marks: this is now a feature the user
+    # FEELS rather than sees, in a drag that stops on a neighbour's size.
     #
     # LAZY AND CAPPED. Nothing here runs per frame — `Session` memoises the rows
     # on its epoch, exactly as it does the snap grid, and `App::ModelBinding`

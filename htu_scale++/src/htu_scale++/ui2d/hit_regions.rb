@@ -11,9 +11,10 @@ module HtuScalePlusPlus
     # off the Layout structs, and the registry is filled from those same structs
     # in the same pass. Nothing re-derives a position.
     #
-    # Z-layers are the Hud paint order, one list: silhouette 10, leaders 20,
-    # reference ghosts 30, dimension lines 40, dimension text + active box 50,
-    # handles 60, snap ticks 70, tooltip 90. (80 was the pet toolbar — see D43.)
+    # Z-layers are the Hud paint order, one list: silhouette 10, triad 15,
+    # leaders 20, dimension lines 40, dimension text + active box 50, handles
+    # 60, tooltip 90. 30, 70 and 80 are retired gaps — the reference ghosts, the
+    # snap ruler and the pet toolbar (D104, D102, D43).
     class HitRegions
       Entry = Struct.new(:kind, :id, :payload, :z, :shape, :enabled,
                          keyword_init: true)

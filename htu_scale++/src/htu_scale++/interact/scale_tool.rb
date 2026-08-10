@@ -177,8 +177,12 @@ module HtuScalePlusPlus
       end
 
       # Two arities exist across versions, so swallow whatever else arrives.
-      def getMenu(menu, *_rest)
-        ContextMenu.build(menu, @session)
+      # x/y arrive in DEVICE pixels and only on SU2015+; older hosts call this
+      # with the menu alone. Falling back to the last known cursor position is
+      # correct either way — a right-click is always preceded by a move.
+      def getMenu(menu, _flags = 0, x = nil, y = nil, _view = nil)
+        point = x.nil? || y.nil? ? @session.cursor_lp : Px.in_xy(x, y)
+        ContextMenu.build(menu, @session, point)
         true
       rescue StandardError => e
         Log.exception('ScaleTool.getMenu', e)
