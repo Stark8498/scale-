@@ -1,55 +1,32 @@
-```
-# Compressed files
-*.zip
-*.gz
-*.tar
-*.tgz
-*.bz2
-*.xz
-*.7z
-*.rar
-*.zst
-*.lz4
-*.lzh
-*.cab
-*.arj
-*.rpm
-*.deb
-*.Z
-*.lz
-*.lzo
-*.tar.gz
-*.tar.bz2
-*.tar.xz
-*.tar.zst
-
-# Environment
-.env
-.env.local
-.env.*
-
-# Logs and temp files
-*.log
-*.tmp
-*.swp
-
-# Editors
-.vscode/
-.idea/
-
-# Dependencies
-node_modules/
-venv/
-.venv/
-__pycache__/
-.mypy_cache/
-.pytest_cache/
-dist/
+# Build output
 build/
-target/
-.gradle/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+Testing/
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.pdb
+*.ilk
 
-# System files
-.DS_Store
-Thumbs.db
-```
+# The phase test binaries used to be committed next to their sources; they are
+# build products and belong here instead.
+phase*_tests
+ast_dump
+ruby_decompile
+rgloader_inspect
+ruby_portable
+
+# Recovery scratch output. The phase 7-10 tests write their recovered Ruby to
+# the working directory; ctest runs them in the build tree, but a test invoked by
+# hand from here would drop these next to the sources.
+corpus_report.json
+phase*_sample_recovered.rb
+/phase8_syntax_sample.rb
+
+# Python
+__pycache__/
+*.pyc

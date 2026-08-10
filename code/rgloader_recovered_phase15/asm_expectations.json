@@ -1,8 +1,0 @@
-{
-  "required_labels": [
-    "_rgloader_load", "__decode_value", "__decode_node", "__decode_id",
-    "__decode_char", "__decode_long", "__decode_str", "__decode_lstr",
-    "_bf_encrypt_buffer", "_bf_decrypt_buffer", "_bf_init",
-    "_lzss_decompress", "__base64_decode", "__base64_decodesize"
-  ]
-}
