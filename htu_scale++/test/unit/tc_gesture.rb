@@ -99,6 +99,35 @@ class TcGesture < Minitest::Test
     assert_equal(1, @model.operations.size, 'ONE undo entry for one gesture')
   end
 
+  # The native Scale tool's model, end to end (D106): click a handle, RELEASE,
+  # move with the button up, click again to commit. The whole thing is still one
+  # open operation and one undo entry.
+  def test_click_move_click_scales_the_object
+    group = select_group
+    arm!
+    handle = handle_by(:c0)
+
+    # Click 1 — press and release at the same point: a click, not a drag.
+    press(handle)
+    release(handle)
+    assert(Applier.busy?, 'the scale stays live after the first click')
+    assert(@tool.machine.dragging?, 'still steering with the button up')
+    assert_equal(handle.id, @session.dragging_handle_id)
+
+    # Steer with the button UP — the object follows the cursor.
+    move_by(handle, 60.0, 0.0)
+    refute_equal([1.0, 1.0, 1.0], spans(group).map { |v| v.round(6) },
+                 'the object did not follow the cursor between the two clicks')
+
+    # Click 2 — commit wherever the pointer is.
+    at = out([handle.draw_lp[0] + 60.0, handle.draw_lp[1]])
+    @tool.onLButtonDown(0, *at, @view)
+    @tool.onLButtonUp(0, *at, @view)
+    refute(Applier.busy?, 'the second click commits')
+    assert_nil(@session.dragging_handle_id)
+    assert_equal(1, @model.operations.size, 'ONE undo entry for a click-move-click scale')
+  end
+
   def test_a_gesture_is_exactly_one_undo_entry_however_many_moves
     group = select_group
     arm!
@@ -397,7 +426,7 @@ class TcGesture < Minitest::Test
     move_by(handle, 40.0, 0.0)
     assert_match(/x/, Sketchup.status_text)
     release(handle, 40.0, 0.0)
-    assert_match(/drag a handle/, Sketchup.status_text)
+    assert_match(/click a handle/, Sketchup.status_text)
   end
 
   def test_deactivate_puts_the_cursor_back

@@ -84,23 +84,44 @@ class TcMachine < Minitest::Test
     assert_equal(%i[drag_update repaint], @machine.handle(:mouse_move, :entry => nil))
   end
 
-  def test_releasing_commits
+  # A press-drag: the pointer travelled, so release commits (D106).
+  def test_releasing_after_a_drag_commits
     @machine.handle(:l_down, :entry => handle_entry)
-    effects = @machine.handle(:l_up)
+    effects = @machine.handle(:l_up, :moved => true)
     assert_equal(%i[drag_commit repaint], effects)
     assert_nil(@machine.drag_handle)
     refute(@machine.dragging?)
   end
 
+  # A click that did not travel does NOT commit on release: it arms
+  # click-move-click. The scale stays live, the object keeps following the
+  # cursor with the button up, and the NEXT click commits (D106).
+  def test_a_click_arms_click_move_click_and_the_next_click_commits
+    @machine.handle(:l_down, :entry => handle_entry)
+    assert(@machine.dragging?)
+
+    assert_empty(@machine.handle(:l_up, :moved => false))
+    assert(@machine.dragging?, 'a click keeps the scale live')
+
+    # steering with the button up still updates on every move
+    assert_equal(%i[drag_update repaint], @machine.handle(:mouse_move, :entry => nil))
+
+    effects = @machine.handle(:l_down, :entry => nil)
+    assert_equal(%i[drag_commit repaint], effects, 'the second click commits')
+    refute(@machine.dragging?)
+    assert_nil(@machine.drag_handle)
+  end
+
   def test_releasing_lands_on_hover_when_the_cursor_is_still_over_a_widget
     @machine.handle(:l_down, :entry => handle_entry)
     @machine.handle(:mouse_move, :entry => handle_entry)
-    @machine.handle(:l_up)
+    @machine.handle(:l_up, :moved => true)
     assert_equal(:hover, @machine.state)
   end
 
   def test_releasing_without_a_drag_does_nothing
     assert_empty(@machine.handle(:l_up))
+    assert_empty(@machine.handle(:l_up, :moved => true))
   end
 
   # ---------------------------------------------------- dimensions and drags

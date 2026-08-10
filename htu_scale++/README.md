@@ -137,9 +137,10 @@ without one.
 
 **It scales things, and you can reach it.** Select a group, press **S**, and
 you get the amber silhouette, 26 pixel-displaced handles with dotted leaders, and three
-live dimension lines. Press a handle and drag: the object resizes about the right fixed
-point, in one undo entry, with Shift for uniform, Ctrl for centre-origin and Alt to
-release the axis lock. Or click a dimension and type the length you want — one value, or
+live dimension lines. Click a handle, move, and click again to set it — or hold and drag,
+whichever your hand reaches for; both are the native Scale tool's own model (D106). The
+object resizes about the right fixed point, in one undo entry, with Shift for uniform,
+Ctrl for centre-origin and Alt to release the axis lock. Or click a dimension and type the length you want — one value, or
 three separated by `;`. Escape aborts. An orbit mid-drag commits on our terms rather than
 another extension's.
 

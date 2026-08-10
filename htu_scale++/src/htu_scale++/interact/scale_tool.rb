@@ -22,6 +22,8 @@ module HtuScalePlusPlus
         @machine = Machine.new
         @gesture = nil
         @lbutton_down = false
+        @down_lp = nil
+        @drag_travelled = false
         @mods = Modifiers::NONE
       end
 
@@ -93,6 +95,7 @@ module HtuScalePlusPlus
       def onMouseMove(flags, x, y, view)
         point = Px.in_xy(x, y)
         @session.cursor_lp = point
+        note_travel(point)
         update_modifiers(flags)
         run(@machine.handle(:mouse_move, :entry => pick(point)),
             :reason => @machine.dragging? ? :drag : :hover, :point => point, :view => view)
@@ -105,6 +108,8 @@ module HtuScalePlusPlus
       def onLButtonDown(flags, x, y, view)
         @lbutton_down = true
         point = Px.in_xy(x, y)
+        @down_lp = point
+        @drag_travelled = false
         @session.cursor_lp = point
         update_modifiers(flags)
         run(@machine.handle(:l_down, :entry => pick(point)),
@@ -112,11 +117,16 @@ module HtuScalePlusPlus
         nil
       end
 
+      # :moved tells the machine whether this release ends a press-drag (commit)
+      # or a click that arms click-move-click (D106). The machine is
+      # coordinate-free, so the Tool — which has the pixels — is the one that
+      # decides, from whether the pointer ever left the slop while held.
       def onLButtonUp(_flags, x, y, view)
         @lbutton_down = false
         point = Px.in_xy(x, y)
         @session.cursor_lp = point
-        run(@machine.handle(:l_up), :reason => :drag, :point => point, :view => view)
+        run(@machine.handle(:l_up, :moved => @drag_travelled),
+            :reason => :drag, :point => point, :view => view)
         nil
       end
 
@@ -125,6 +135,18 @@ module HtuScalePlusPlus
       # the authority, and it cannot disagree with itself.
       def button_down?
         @lbutton_down
+      end
+
+      # Latch a press as a real drag once the pointer leaves the slop while the
+      # button is held (D106). Latched, not net: a drag that wanders out and
+      # comes back is still a drag, so releasing at the start point commits
+      # rather than being mistaken for a click.
+      def note_travel(point)
+        return if @drag_travelled || !@lbutton_down || @down_lp.nil?
+
+        dx = point[0] - @down_lp[0]
+        dy = point[1] - @down_lp[1]
+        @drag_travelled = true if Math.sqrt((dx * dx) + (dy * dy)) >= Metrics::CLICK_SLOP_LP
       end
 
       def onSetCursor
@@ -484,7 +506,7 @@ module HtuScalePlusPlus
       def announce
         Sketchup.status_text = if @session.target?
                                  "#{PLUGIN_NAME}: #{@session.target.name} — " \
-                                 'drag a handle to scale. ' \
+                                 'click a handle then move and click to scale, or drag it. ' \
                                  'Shift uniform, Ctrl from centre, Alt free.'
                                else
                                  @session.status_reason.to_s

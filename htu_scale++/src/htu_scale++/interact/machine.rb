@@ -14,7 +14,12 @@ module HtuScalePlusPlus
     #   :idle          nothing hovered
     #   :hover         a widget is under the cursor (handle / dimension / button)
     #   :dim_active    a dimension is armed for typing; the VCB owns the caret
-    #   :dragging      the left button is held on a handle; an operation is OPEN
+    #   :dragging      a scale is LIVE and an operation is OPEN. Reached two ways
+    #                  (D106): a press-drag (button held), or a click that armed
+    #                  click-move-click (button up, pointer still steering). The
+    #                  state does not distinguish them — only how it ENDS does: a
+    #                  press-drag commits on release, a click-move-click commits
+    #                  on the next click.
     #
     # :dim_active and :dragging are MUTUALLY EXCLUSIVE, and l_down on a handle
     # wins — a drag is unambiguous about intent in a way a caret is not.
@@ -61,7 +66,7 @@ module HtuScalePlusPlus
         case event
         when :mouse_move then on_move(ctx)
         when :l_down then on_down(ctx)
-        when :l_up then on_up
+        when :l_up then on_up(ctx)
         when :key_return then on_return
         when :cancel then on_cancel(ctx)
         when :user_text then on_user_text
@@ -101,6 +106,13 @@ module HtuScalePlusPlus
       end
 
       def on_down(ctx)
+        # A click while a scale is live is the CONFIRMING click of the
+        # click-move-click model (D106): it commits wherever the pointer is,
+        # exactly like the native Scale tool's second click. It wins over every
+        # widget under the cursor — a click mid-scale means "done", not "grab
+        # something else".
+        return end_drag if @state == :dragging
+
         entry = ctx[:entry]
         return on_down_empty if entry.nil?
 
@@ -136,9 +148,20 @@ module HtuScalePlusPlus
         %i[vcb_arm repaint]
       end
 
-      def on_up
+      # Release only COMMITS when the pointer actually dragged (D106). A press
+      # that never travelled past the slop is a click, and a click arms
+      # click-move-click: the scale stays live, the object keeps following the
+      # cursor with the button up, and the next click (on_down above) commits.
+      # The Tool measures the travel — the machine stays coordinate-free — and
+      # reports it as ctx[:moved].
+      def on_up(ctx = {})
         return [] unless @state == :dragging
+        return [] unless ctx[:moved]
 
+        end_drag
+      end
+
+      def end_drag
         @drag_handle = nil
         @state = @hover ? :hover : :idle
         %i[drag_commit repaint]

@@ -119,6 +119,15 @@ module HtuScalePlusPlus
     # The three SNAP_TICK_* numbers lived here until D102. The ruler they sized
     # is gone; snapping itself is not, and needs no pixels to work.
 
+    # --- grab (D106) ---------------------------------------------------------
+    # How far the pointer must travel while the button is held before a press
+    # counts as a DRAG rather than a CLICK. Below it, the press arms a
+    # click-move-click scale (press, release, move with the button UP, click to
+    # commit — the native Scale tool's model); above it, the release commits, so
+    # the old press-drag still works. Measured from the down point, so a drag
+    # that wanders out and returns still commits: once travelled, always a drag.
+    CLICK_SLOP_LP       = 4.0
+
     # --- tooltips ------------------------------------------------------------
     TOOLTIP_DWELL_S     = 0.45
     TOOLTIP_TEXT        = 12.0

@@ -2253,6 +2253,48 @@ screen that says so until a tooltip appears half a second later somewhere else.
 
 ---
 
+**D106 - Click-move-click, not just press-drag.**
+
+Reported from using the reference tool: there you *click* a handle, RELEASE, then
+just move the mouse and the object scales; a second click sets it. Ours demanded
+the button be **held** the whole time - press, drag, release. Both are legitimate,
+and the reference's is the one SketchUp's own Scale tool uses, so it is the one
+muscle memory already knows. The gap is not cosmetic: a user who clicks a handle
+the native way, lets go, and sees nothing move concludes the tool is broken.
+
+Why the reference behaves that way at all: it rides on top of the **native** Scale
+tool (overlay + observers + pushed tools), so it inherits SketchUp's own
+click-release-move-click-release loop. We *replace* the tool (D74), so we own the
+loop and had defined only the press-drag half of it.
+
+**We now support BOTH, exactly as the native tool does.** A press that travels
+past `CLICK_SLOP_LP` (4 LP) while the button is held is a drag and commits on
+release; a press that does not travel is a click that ARMS the scale - the
+operation stays open, the object follows the cursor with the button up, and the
+next click commits. One open operation, one undo entry, either way.
+
+WHERE THE DECISION LIVES. `Machine` stays coordinate-free: it cannot measure
+travel, so it does not try. `on_up` commits only when handed `ctx[:moved]`;
+`on_down` while `:dragging` is the confirming click and commits. The Tool - which
+has the pixels - owns the measurement in `note_travel`, and the signal is LATCHED
+travel, not net displacement: a drag that wanders out and returns to the start
+point is still a drag (`test_returning_the_cursor_returns_the_size` releases at
+the down point and must still commit), so comparing down-point to up-point would
+have mistaken it for a click.
+
+`:dragging` no longer means "the button is held" - it means "a scale is live",
+reached either way. The state does not record which; only how it ends differs.
+
+Trips: `on_up` committing without `:moved` -> the click-move-click test never
+commits; `on_down` not committing while `:dragging` -> the second click grabs a
+new handle instead of setting the scale; net-displacement instead of latched
+travel -> `test_returning_the_cursor_returns_the_size` fails to commit.
+
+*Reversing it:* back to hold-to-drag only, and every user who reaches for the
+native click-move-click gesture watches a handle they clicked do nothing.
+
+---
+
 ## Open
 
 **O1 — Single target, or multi-selection?**
