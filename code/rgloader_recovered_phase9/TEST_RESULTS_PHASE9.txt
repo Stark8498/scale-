@@ -1,0 +1,37 @@
+phase9 tests: OK
+Syntax OK
+phase8 tests: OK
+Syntax OK
+Syntax OK
+phase7 tests: OK
+Syntax OK
+Syntax OK
+blowfish_init.cpp: In function 'void rgloader::bf_init(BlowfishContext&, const uint8_t*, std::size_t)':
+blowfish_init.cpp:30:15: warning: 'void BF_set_key(BF_KEY*, int, const unsigned char*)' is deprecated: Since OpenSSL 3.0 [-Wdeprecated-declarations]
+   30 |     BF_set_key(&native,
+      |     ~~~~~~~~~~^~~~~~~~~
+   31 |                static_cast<int>(key_len),
+      |                ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   32 |                reinterpret_cast<const unsigned char*>(key));
+      |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from blowfish_init.cpp:7:
+/usr/include/openssl/blowfish.h:50:28: note: declared here
+   50 | OSSL_DEPRECATEDIN_3_0 void BF_set_key(BF_KEY *key, int len,
+      |                            ^~~~~~~~~~
+phase6 tests: OK
+phase5 tests: OK
+phase4 tests: OK
+phase3 tests: OK
+blowfish_init.cpp: In function 'void rgloader::bf_init(BlowfishContext&, const uint8_t*, std::size_t)':
+blowfish_init.cpp:30:15: warning: 'void BF_set_key(BF_KEY*, int, const unsigned char*)' is deprecated: Since OpenSSL 3.0 [-Wdeprecated-declarations]
+   30 |     BF_set_key(&native,
+      |     ~~~~~~~~~~^~~~~~~~~
+   31 |                static_cast<int>(key_len),
+      |                ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   32 |                reinterpret_cast<const unsigned char*>(key));
+      |                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from blowfish_init.cpp:7:
+/usr/include/openssl/blowfish.h:50:28: note: declared here
+   50 | OSSL_DEPRECATEDIN_3_0 void BF_set_key(BF_KEY *key, int len,
+      |                            ^~~~~~~~~~
+phase2 tests: OK

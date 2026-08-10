@@ -1,0 +1,36 @@
+Phase 15 final verification
+===========================
+
+Legacy regression:
+- phase10 tests: OK
+- phase9 tests: OK
+- phase8 tests: OK
+- phase7 tests: OK
+- phase6 tests: OK
+- phase5 tests: OK
+- phase4 tests: OK
+- phase3 tests: OK
+- phase2 tests: OK
+
+CMake/CTest:
+- phase11: PASS
+- phase15: PASS
+
+Ruby companion:
+- phase14 ruby tests: OK
+
+Corpus:
+- fixtures total: 1
+- decode_ok: 1
+- ruby syntax_ok: 1
+
+Assembly consistency:
+- 14/14 expected core symbols referenced in rgloader.mingw.asm
+
+Malformed-input hardening:
+- process fuzz-smoke: 200/200 OK
+- ASan/UBSan batch fuzz: 2000 cases OK
+- post-fix 200-case batch max RSS: ~3656 KB in this environment
+
+Known warning:
+- OpenSSL 3.x deprecates low-level BF_set_key(); existing tests remain correct.

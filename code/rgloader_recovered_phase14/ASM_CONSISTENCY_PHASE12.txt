@@ -1,0 +1,16 @@
+label	defined	referenced
+_rgloader_load	0	1
+__decode_value	0	1
+__decode_node	0	1
+__decode_id	0	1
+__decode_char	0	1
+__decode_long	0	1
+__decode_str	0	1
+__decode_lstr	0	1
+_bf_encrypt_buffer	0	1
+_bf_decrypt_buffer	0	1
+_bf_init	0	1
+_lzss_decompress	0	1
+__base64_decode	0	1
+__base64_decodesize	0	1
+asm consistency: OK (14 symbols found)
