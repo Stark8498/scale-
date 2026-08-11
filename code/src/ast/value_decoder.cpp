@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "rgloader/value_decoder.hpp"
 
 #include "rgloader/mstream.hpp"
@@ -219,73 +220,65 @@ std::optional<PortableValue> ValueDecoder::decode_object_value() {
 }
 
 std::optional<PortableValue> ValueDecoder::decode_value() {
-    const std::uint32_t tag_raw = d_.decode_long();
+    const std::uint32_t tag = d_.decode_long();
     if (!d_.ok()) return std::nullopt;
-    if (tag_raw > RUBY18_T_MASK) {
-        d_.set_error(DecodeError::unsupported);
-        return std::nullopt;
-    }
 
-    const auto type = static_cast<Ruby18Type>(tag_raw);
+    // RubyEncoder serialized-VALUE tags are 0..0x1b jump-table indices,
+    // recovered from __decode_value (rgloader32.mingw.asm @0x65c85250). These
+    // are NOT raw Ruby T_ codes; the earlier RUBY18_T_MASK/enum mapping was
+    // wrong and made every real payload fail. Map recovered indices:
+    //   0x04 float | 0x05 string | 0x06 regexp | 0x08 hash | 0x09 struct
+    //   0x0a object | 0x0f rational | 0x14 symbol | 0x1b node
+    //   0x12 undef  | 0x13 false | (0x00/03/07/0b/0c/0d/10/11/17..1a -> rb_fatal)
     PortableValue v;
-    v.type = type;
-
-    switch (type) {
-        case Ruby18Type::nil:
-            v.raw = RUBY18_QNIL;
-            return v;
-        case Ruby18Type::true_value:
-            v.raw = RUBY18_QTRUE;
-            return v;
-        case Ruby18Type::false_value:
-            v.raw = RUBY18_QFALSE;
-            return v;
-        case Ruby18Type::undef:
-            v.raw = RUBY18_QUNDEF;
-            return v;
-
-        case Ruby18Type::fixnum: {
-            const std::uint32_t raw = d_.decode_long();
+    switch (tag) {
+        case 0x04:
+            return decode_float_value();
+        case 0x05:
+            return decode_string_value();
+        case 0x15: {
+            // Fixnum immediate: one u32 holding the Ruby tagged VALUE (n<<1)|1.
+            // (Recovered from dims.rb: `:width => 650` serialized as 15 00 00 00
+            //  15 05 00 00, i.e. tag 0x15 then 0x515 = (650<<1)|1.)
+            const std::uint32_t w = d_.decode_long();
             if (!d_.ok()) return std::nullopt;
-            v.raw = raw;
-            v.fixnum = static_cast<std::int32_t>(raw) >> 1;
+            v.type = Ruby18Type::fixnum;
+            v.raw = w;
+            v.fixnum = (w & 1u) ? static_cast<std::int32_t>(w) >> 1
+                                : static_cast<std::int32_t>(w);
             return v;
         }
-
-        case Ruby18Type::string:
-            return decode_string_value();
-        case Ruby18Type::regexp:
+        case 0x06:
             return decode_regexp_value();
-        case Ruby18Type::floating:
-            return decode_float_value();
-        case Ruby18Type::bignum:
-            return decode_bignum_value();
-        case Ruby18Type::symbol:
+        case 0x14:
             return decode_symbol_value();
-        case Ruby18Type::klass:
-            return decode_class_value();
-        case Ruby18Type::object:
-            return decode_object_value();
 
-        case Ruby18Type::node:
+        case 0x1b:  // embedded NODE -> recurse via __decode_node
             if (node_hook_) {
                 auto node = node_hook_(d_);
                 if (!node) {
                     if (d_.ok()) d_.set_error(DecodeError::unsupported);
                     return std::nullopt;
                 }
+                v.type = Ruby18Type::node;
                 v.node = std::move(*node);
                 return v;
             }
-            // Native path recursively calls __decode_node. Without a hook we
-            // refuse to consume unknown node bytes.
             d_.set_error(DecodeError::unsupported);
             return std::nullopt;
 
+        // Immediate constants (consume no further bytes).
+        case 0x13:
+            v.type = Ruby18Type::false_value;
+            v.raw = RUBY18_QFALSE;
+            return v;
+        case 0x12:
+            v.type = Ruby18Type::undef;
+            v.raw = RUBY18_QUNDEF;
+            return v;
+
         default:
-            // T_MODULE/T_ARRAY/T_HASH/T_STRUCT/etc. exist in Ruby 1.8's type
-            // table, but their exact serialized handlers are not yet proven
-            // from this binary. Fail closed rather than guessing wire lengths.
+            std::fprintf(stderr, "[UNSUP] value tag=0x%x (%u)\n", tag, tag);
             d_.set_error(DecodeError::unsupported);
             return std::nullopt;
     }

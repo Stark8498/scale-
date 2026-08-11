@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -18,8 +20,88 @@ namespace {
 
 using NT = Ruby18NodeType;
 
+// The captured ASTs are produced by the modern (Ruby 3.x) rgloader, whose
+// serialized node_type numbers follow MRI's `enum node_type` ordering — NOT the
+// 1.8 enum that Ruby18NodeType encodes. The values below were recovered
+// empirically from RGTRACE dumps of fully-decoded files (identifiers/strings +
+// structural shape) and cross-checked against the MRI node.h ordering
+// (e.g. 82=CLASS, 83=MODULE, 84=SCLASS, 85=COLON2, 99=ATTRASGN). Types not yet
+// observed map to NT::LAST so codegen emits a labelled placeholder instead of a
+// silently-wrong construct.
+NT map_nt(std::uint8_t raw) {
+    switch (raw) {
+        case 0:  return NT::SCOPE;
+        case 1:  return NT::BLOCK;
+        case 2:  return NT::IF;
+        case 3:  return NT::IF;          // UNLESS (emitted via then-branch shape)
+        case 4:  return NT::CASE;
+        case 7:  return NT::WHEN;
+        case 9:  return NT::WHILE;
+        case 10: return NT::UNTIL;
+        case 11: return NT::ITER;
+        case 14: return NT::BREAK;
+        case 15: return NT::NEXT;
+        case 18: return NT::BEGIN_NODE;
+        case 19: return NT::RESCUE;
+        case 20: return NT::RESBODY;
+        case 21: return NT::ENSURE;
+        case 22: return NT::AND_NODE;
+        case 23: return NT::OR_NODE;
+        case 24: return NT::MASGN;
+        case 25: return NT::LASGN;
+        case 26: return NT::DASGN;
+        case 27: return NT::DASGN_CURR;
+        case 28: return NT::IASGN;
+        case 29: return NT::CDECL;
+        case 32: return NT::OP_ASGN2;    // `recv.attr op= v`
+        case 34: return NT::OP_ASGN_OR;  // `x ||= v` (read + assign)
+        case 36: return NT::CALL;
+        case 37: return NT::CALL;        // OPCALL — CALL emitter handles operators
+        case 38: return NT::FCALL;
+        case 39: return NT::VCALL;
+        case 40: return NT::CALL;        // QCALL (safe-nav) rendered as a call
+        case 41: return NT::SUPER;
+        case 42: return NT::ZSUPER;      // bare `super`
+        case 43: return NT::ARRAY;       // LIST
+        case 44: return NT::ZARRAY;      // ZLIST (empty [])
+        case 46: return NT::HASH;
+        case 47: return NT::RETURN_NODE; // LIST,ZLIST,VALUES,HASH,RETURN order
+        case 49: return NT::LVAR;
+        case 50: return NT::DVAR;
+        case 51: return NT::GVAR;
+        case 52: return NT::IVAR;
+        case 53: return NT::CONST_NODE;
+        case 60: return NT::LIT;
+        case 61: return NT::STR;
+        case 62: return NT::DSTR;
+        case 63: return NT::XSTR;
+        case 65: return NT::EVSTR;
+        case 68: return NT::ARGS;
+        case 75: return NT::SPLAT;
+        case 76: return NT::BLOCK_PASS;  // `&arg`
+        case 77: return NT::DEFN;
+        case 78: return NT::DEFS;
+        case 79: return NT::ALIAS;       // `alias new old`
+        case 82: return NT::CLASS_NODE;
+        case 83: return NT::MODULE_NODE;
+        case 84: return NT::SCLASS;
+        case 85: return NT::COLON2;
+        case 73: return NT::ARGSCAT;     // [a, *b] / f(a, *b) splat-concat
+        case 74: return NT::ARGSPUSH;    // [a, b] splat-push
+        case 87: return NT::DOT2;        // range a..b
+        case 88: return NT::DOT3;        // range a...b
+        case 91: return NT::SELF;        // SELF,NIL,TRUE,FALSE consecutive
+        case 92: return NT::NIL_NODE;
+        case 93: return NT::TRUE_NODE;
+        case 94: return NT::FALSE_NODE;
+        case 96: return NT::DEFINED;     // defined?(expr) — was silently dropped to nil
+        case 99: return NT::ATTRASGN;
+        default: return NT::LAST;        // not yet mapped -> placeholder
+    }
+}
+
 bool is_node_type(const PortableNodeRef& ref, NT t) {
-    return ref.is_node() && ref.ptr->node_type == static_cast<std::uint8_t>(t);
+    return ref.is_node() && map_nt(ref.ptr->node_type) == t;
 }
 
 std::string ruby_escape(const std::string& s, char quote = '"') {
@@ -152,15 +234,29 @@ private:
                 }
                 return "Float::NAN";
             case Ruby18Type::string:
+                // RubyEncoder defers __FILE__/__dir__ so the encoded module still
+                // resolves its own path at load time; they are serialized as STR
+                // nodes whose literal content is the keyword text. A real source
+                // string equal to "__FILE__" does not occur, so restore the bare
+                // keyword — quoting it (File.dirname("__FILE__")) silently breaks
+                // every path/resource lookup in the plugin.
+                if (v.text == "__FILE__" || v.text == "__dir__") return v.text;
                 return "\"" + ruby_escape(v.text) + "\"";
             case Ruby18Type::symbol:
                 if (symbol_can_be_bare(v.text)) return ":" + v.text;
                 return ":\"" + ruby_escape(v.text) + "\"";
             case Ruby18Type::regexp: {
+                // The pattern is raw regexp *source*: backslashes are already
+                // literal (\A, \d, \-) and MUST be emitted verbatim. Only an
+                // unescaped '/' needs a backslash so it does not close the
+                // literal. (The old code escaped '\\' too, producing /\\A.../,
+                // which Ruby rejects with "empty range in char class".)
                 std::string p;
+                bool prev_bs = false;
                 for (char c : v.regexp.pattern) {
-                    if (c == '/' || c == '\\') p.push_back('\\');
+                    if (c == '/' && !prev_bs) p.push_back('\\');
                     p.push_back(c);
+                    prev_bs = (c == '\\' && !prev_bs);
                 }
                 o << '/' << p << '/';
                 const std::uint32_t opt = v.regexp.effective_options;
@@ -222,12 +318,31 @@ private:
 
     std::vector<std::string> array_item_exprs(PortableNodeRef ref, std::size_t depth) {
         std::vector<std::string> out;
+        // NODE_ARGSCAT(head, body) / NODE_ARGSPUSH(head, body): a list built by
+        // concatenating a head array with a trailing splat (`[a, b, *body]`,
+        // `f(a, *body)`). ARGSCAT splats the body (`*body`); ARGSPUSH appends a
+        // single element (`body`). These were silently dropped to `nil`, losing
+        // the splat argument entirely.
+        if (is_node_type(ref, NT::ARGSCAT) || is_node_type(ref, NT::ARGSPUSH)) {
+            const PortableNode& n = *ref.ptr;
+            out = array_item_exprs(field_node(n.u1), depth + 1);
+            const std::string body = field_expr(n.u2, depth + 1);
+            out.push_back(is_node_type(ref, NT::ARGSCAT) ? ("*" + body) : body);
+            return out;
+        }
         std::size_t guard = 0;
         while (is_node_type(ref, NT::ARRAY) && guard++ < options_.max_depth * 8u) {
             const PortableNode& n = *ref.ptr;
             out.push_back(field_expr(n.u1, depth + 1));
             if (n.u3.kind != PortableNodeFieldKind::node || n.u3.node.is_null()) break;
             ref = n.u3.node;
+            // A list spine can end in an ARGSCAT/ARGSPUSH tail rather than a plain
+            // ARRAY link; splice its expansion in and stop.
+            if (is_node_type(ref, NT::ARGSCAT) || is_node_type(ref, NT::ARGSPUSH)) {
+                auto tail = array_item_exprs(ref, depth + 1);
+                out.insert(out.end(), tail.begin(), tail.end());
+                return out;
+            }
         }
         if (out.empty() && !ref.is_null()) out.push_back(expr(ref, depth + 1));
         return out;
@@ -298,7 +413,7 @@ private:
         if (ref.kind == PortableNodeRefKind::immediate_minus_one) return "*";
         if (!ref.is_node()) return expr(ref, depth + 1);
         const PortableNode& n = *ref.ptr;
-        const auto t = static_cast<NT>(n.node_type);
+        const auto t = map_nt(n.node_type);
         switch (t) {
             case NT::LASGN: case NT::DASGN: case NT::DASGN_CURR:
             case NT::GASGN: case NT::IASGN: case NT::CVASGN: case NT::CVDECL:
@@ -360,7 +475,7 @@ private:
         if (ref.is_null()) return "";
         if (!ref.is_node()) return "#{" + expr(ref, depth + 1) + "}";
         const PortableNode& n = *ref.ptr;
-        const auto t = static_cast<NT>(n.node_type);
+        const auto t = map_nt(n.node_type);
         if (t == NT::STR) {
             std::string text;
             if (n.u1.kind == PortableNodeFieldKind::value && n.u1.value) text = n.u1.value->text;
@@ -411,7 +526,7 @@ private:
         auto items = block_items(body);
         if (items.empty() || !items[0].is_node()) return false;
         const PortableNode& a = *items[0].ptr;
-        const auto t = static_cast<NT>(a.node_type);
+        const auto t = map_nt(a.node_type);
         if (!(t == NT::LASGN || t == NT::DASGN || t == NT::DASGN_CURR || t == NT::GASGN ||
               t == NT::IASGN || t == NT::CVASGN)) return false;
         PortableNodeRef rhs = field_node(a.u2);
@@ -425,10 +540,26 @@ private:
         return true;
     }
 
+    // Modern `rescue X => e`: the handler body begins with `e = $!` where the
+    // rhs is a NODE_ERRINFO (serialized 95). Detect it and return the captured
+    // variable name so the emitter can render `rescue X => e`.
+    bool rescue_capture(const PortableNodeRef& body, std::string& name) {
+        auto items = block_items(body);
+        if (items.empty() || !items[0].is_node()) return false;
+        const PortableNode& a = *items[0].ptr;
+        const auto t = map_nt(a.node_type);
+        if (!(t == NT::LASGN || t == NT::DASGN || t == NT::DASGN_CURR ||
+              t == NT::GASGN || t == NT::IASGN || t == NT::CVASGN)) return false;
+        PortableNodeRef rhs = field_node(a.u2);
+        if (!rhs.is_node() || rhs.ptr->node_type != 95u) return false;
+        name = field_id(a.u1);
+        return true;
+    }
+
     std::string method_fitem(PortableNodeRef ref, std::size_t depth, bool prefer_bare = true) {
         if (ref.is_node()) {
             const PortableNode& n = *ref.ptr;
-            const auto t = static_cast<NT>(n.node_type);
+            const auto t = map_nt(n.node_type);
             if (t == NT::LIT && n.u1.kind == PortableNodeFieldKind::value && n.u1.value &&
                 n.u1.value->type == Ruby18Type::symbol) {
                 const std::string& name = n.u1.value->text;
@@ -440,22 +571,30 @@ private:
         return expr(ref, depth + 1);
     }
 
+    // Modern NODE_BLOCK_PASS (serialized 76): u1 = normal args, u2 = the &block.
+    // For `&:sym`/`&var` with no other args the block value is carried in u1 and
+    // u2 is absent, so fall back to treating u1 as the block in that case.
+    std::string block_pass_args(const PortableNode& bp, std::size_t depth) {
+        PortableNodeRef blk = field_node(bp.u2);
+        if (!blk.is_null()) {
+            const std::string a = args_expr(field_node(bp.u1), depth + 1);
+            const std::string b = expr(blk, depth + 1);
+            return a.empty() ? ("&" + b) : (a + ", &" + b);
+        }
+        return "&" + field_expr(bp.u1, depth + 1);
+    }
+
     std::string args_expr(PortableNodeRef args, std::size_t depth) {
         if (args.is_null()) return "";
         if (is_node_type(args, NT::ZARRAY)) return "";
-        if (is_node_type(args, NT::ARRAY)) return join(array_item_exprs(args, depth + 1), ", ");
-        if (is_node_type(args, NT::ARGSCAT)) {
-            const auto& n = *args.ptr;
-            std::string left = field_expr(n.u1, depth + 1);
-            std::string right = field_expr(n.u2, depth + 1);
-            return left + ", *" + right;
-        }
-        if (is_node_type(args, NT::ARGSPUSH)) {
-            const auto& n = *args.ptr;
-            std::string left = field_expr(n.u1, depth + 1);
-            std::string right = field_expr(n.u2, depth + 1);
-            return left + ", " + right;
-        }
+        if (is_node_type(args, NT::BLOCK_PASS)) return block_pass_args(*args.ptr, depth + 1);
+        // ARRAY / ARGSCAT / ARGSPUSH are all flattened by array_item_exprs, which
+        // expands a splat tail to `*body` (ARGSCAT) or a bare element (ARGSPUSH)
+        // WITHOUT wrapping the head in array brackets (the old ARGSCAT branch
+        // emitted `[a], *b` for `f(a, *b)`).
+        if (is_node_type(args, NT::ARRAY) || is_node_type(args, NT::ARGSCAT) ||
+            is_node_type(args, NT::ARGSPUSH))
+            return join(array_item_exprs(args, depth + 1), ", ");
         if (is_node_type(args, NT::SPLAT)) return "*" + field_expr(args.ptr->u1, depth + 1);
         return expr(args, depth + 1);
     }
@@ -469,7 +608,7 @@ private:
 
         if (!call.is_node()) return "__rgloader_block_pass__(" + all_args + ")";
         const PortableNode& c = *call.ptr;
-        const auto ct = static_cast<NT>(c.node_type);
+        const auto ct = map_nt(c.node_type);
         switch (ct) {
             case NT::CALL:
                 return field_expr(c.u1, depth + 1) + "." + field_id(c.u2) + "(" + all_args + ")";
@@ -496,11 +635,32 @@ private:
         if (!ref.ptr) return "nil";
 
         const PortableNode& n = *ref.ptr;
-        const auto type = static_cast<NT>(n.node_type);
+
+        // Serialized type 31: indexed op-assign `recv[idx] op= value` (OP_ASGN1).
+        // u1 = receiver, u2 = operator id ('||','&&','+',...), u3 = a type-73
+        // node carrying u1 = the index argument list and u2 = the value.
+        if (n.node_type == 31u) {
+            const std::string recv = field_expr(n.u1, depth + 1);
+            const std::string op = field_id(n.u2);
+            PortableNodeRef av = field_node(n.u3);
+            if (av.is_node() && av.ptr->node_type == 73u) {
+                const std::string idx = args_expr(field_node(av.ptr->u1), depth + 1);
+                const std::string val = field_expr(av.ptr->u2, depth + 1);
+                return recv + "[" + idx + "] " + op + "= " + val;
+            }
+            return recv + " " + op + "= " + field_expr(n.u3, depth + 1);
+        }
+        // Serialized type 95: NODE_ERRINFO -> the implicit `$!` in a rescue.
+        if (n.node_type == 95u) return "$!";
+
+        const auto type = map_nt(n.node_type);
         switch (type) {
             case NT::NEWLINE:
                 return expr(field_node(n.u3), depth + 1);
             case NT::BEGIN_NODE:
+                // Serialized type 18: a class/module/def body prologue whose only
+                // field is an immediate. When empty it is a no-op, not `begin;end`.
+                if (field_node(n.u2).is_null()) return "";
                 return "begin\n" + statement_string(field_node(n.u2), 1, depth + 1) + "end";
             case NT::METHOD:
                 // Runtime method-table wrapper: NEW_METHOD(body,noex) stores the
@@ -588,7 +748,12 @@ private:
             }
             case NT::CALL:
             case NT::ATTRASGN: {
-                const std::string recv = field_expr(n.u1, depth + 1);
+                // Render the receiver at method-call precedence (95, above every
+                // binary op / range at <=80) so a low-precedence receiver gets
+                // parenthesised: `(1...degree).each`, not `1...degree.each`.
+                const std::string recv = (n.u1.kind == PortableNodeFieldKind::node)
+                    ? expr_prec(field_node(n.u1), depth + 1, 95)
+                    : field_expr(n.u1, depth + 1);
                 const std::string mid = field_id(n.u2);
                 PortableNodeRef args = field_node(n.u3);
                 auto argv = is_node_type(args, NT::ARRAY) ? array_item_exprs(args, depth + 1) : std::vector<std::string>{};
@@ -599,6 +764,12 @@ private:
                     argv.pop_back();
                     return recv + "[" + join(argv, ", ") + "] = " + value;
                 }
+                // Setter attr-assign `recv.attr = value` (mid ends with '=').
+                if (type == NT::ATTRASGN && mid.size() > 1 && mid.back() == '=' &&
+                    mid != "==" && mid != "!=" && mid != ">=" && mid != "<=") {
+                    const std::string value = argv.empty() ? args_expr(args, depth + 1) : argv.back();
+                    return recv + "." + mid.substr(0, mid.size() - 1) + " = " + value;
+                }
                 if (type == NT::CALL && is_binary_operator(mid) && argv.size() == 1) {
                     const int prec = binary_precedence(mid);
                     PortableNodeRef arg0 = first_array_item(args);
@@ -607,12 +778,20 @@ private:
                     std::string text = left + " " + mid + " " + right;
                     return (prec && prec < parent_prec) ? "(" + text + ")" : text;
                 }
+                // Unary operators, including `!` (serialized as a `.!` call).
                 if (mid == "+@" || mid == "-@" || mid == "~")
                     return mid.substr(0, 1) + expr_prec(field_node(n.u1), depth + 1, 90);
-                return recv + "." + mid + "(" + args_expr(args, depth + 1) + ")";
+                if (mid == "!")
+                    return "!" + expr_prec(field_node(n.u1), depth + 1, 90);
+                {
+                    const std::string a = args_expr(args, depth + 1);
+                    return a.empty() ? recv + "." + mid : recv + "." + mid + "(" + a + ")";
+                }
             }
-            case NT::FCALL:
-                return field_id(n.u2) + "(" + args_expr(field_node(n.u3), depth + 1) + ")";
+            case NT::FCALL: {
+                const std::string a = args_expr(field_node(n.u3), depth + 1);
+                return a.empty() ? field_id(n.u2) : field_id(n.u2) + "(" + a + ")";
+            }
             case NT::VCALL:
                 return field_id(n.u2);
             case NT::SUPER:
@@ -620,7 +799,9 @@ private:
             case NT::ZSUPER:
                 return "super";
             case NT::BLOCK_PASS:
-                return block_pass_expr(n, depth + 1);
+                // Modern block-pass appears as a call's argument list; render the
+                // combined `args, &block` form (see block_pass_args).
+                return block_pass_args(n, depth + 1);
             case NT::YIELD:
                 return "yield(" + args_expr(field_node(n.u1), depth + 1) + ")";
             case NT::AND_NODE: {
@@ -652,7 +833,9 @@ private:
                 return prec < parent_prec ? "(" + text + ")" : text;
             }
             case NT::COLON2: {
-                const std::string left = n.u1.kind == PortableNodeFieldKind::none ? "" : field_expr(n.u1, depth + 1);
+                // A null head means a relative constant (`Foo`), not `nil::Foo`.
+                PortableNodeRef head = field_node(n.u1);
+                const std::string left = head.is_null() ? "" : expr(head, depth + 1);
                 return left.empty() ? field_id(n.u2) : left + "::" + field_id(n.u2);
             }
             case NT::COLON3:
@@ -668,6 +851,22 @@ private:
                 return "__rgloader_bmethod__(" + field_expr(n.u3, depth + 1) + ")";
             case NT::DEFINED:
                 return "defined?(" + field_expr(n.u1, depth + 1) + ")";
+            case NT::ARGSCAT:
+            case NT::ARGSPUSH:
+                // In expression position (not an argument list) this is an array
+                // literal built with a splat: `[a, b, *rest]`.
+                return "[" + join(array_item_exprs(ref, depth + 1), ", ") + "]";
+            case NT::BLOCK: {
+                // A statement sequence used as an expression (value = last stmt).
+                // Emit begin/end so none of the statements are dropped.
+                auto items = block_items(ref);
+                if (items.empty()) return "nil";
+                std::ostringstream ob;
+                ob << "begin\n";
+                for (auto& it : items) ob << statement_string(it, 0, depth + 1);
+                ob << "end";
+                return ob.str();
+            }
             case NT::SPLAT:
                 return "*" + field_expr(n.u1, depth + 1);
             case NT::TO_ARY:
@@ -715,22 +914,28 @@ private:
                 return lhs + (type == NT::OP_ASGN_OR ? " ||= " : " &&= ") + rhs;
             }
             case NT::IF: {
-                std::string text = field_expr(n.u1, depth + 1) + " ? " + field_expr(n.u2, depth + 1) +
-                                   " : " + field_expr(n.u3, depth + 1);
+                // Serialized node_type 3 = `unless` (NOT plain if): the true/false
+                // values are swapped vs a real `if`. Rendering it as `cond ? u2 : u3`
+                // inverts the logic. For unless the value when cond is true is the
+                // else branch (u3), when false is u2.
+                const PortableNodeField& tf = (n.node_type == 3u) ? n.u3 : n.u2;
+                const PortableNodeField& ef = (n.node_type == 3u) ? n.u2 : n.u3;
+                std::string text = field_expr(n.u1, depth + 1) + " ? " + field_expr(tf, depth + 1) +
+                                   " : " + field_expr(ef, depth + 1);
                 return parent_prec > 5 ? "(" + text + ")" : text;
             }
             case NT::RESCUE: {
-                // kRESCUE_MOD is encoded as NEW_RESCUE(lhs, NEW_RESBODY(0,rhs,0), 0).
+                // Modifier form `x rescue y`: NEW_RESCUE(x, RESBODY(next=0, body=y, exc=0), 0)
+                // with the modern RESBODY layout (handler body in u2).
                 PortableNodeRef res = field_node(n.u2);
                 if (options_.prefer_rescue_modifier && n.u3.kind == PortableNodeFieldKind::none &&
                     is_node_type(res, NT::RESBODY) && res.ptr->u1.kind == PortableNodeFieldKind::none &&
-                    res.ptr->u2.kind == PortableNodeFieldKind::none &&
-                    res.ptr->u3.kind == PortableNodeFieldKind::node) {
-                    std::string text = field_expr(n.u1, depth + 1) + " rescue " + field_expr(res.ptr->u3, depth + 1);
+                    res.ptr->u3.kind == PortableNodeFieldKind::none) {
+                    std::string text = field_expr(n.u1, depth + 1) + " rescue " + field_expr(res.ptr->u2, depth + 1);
                     return parent_prec > 4 ? "(" + text + ")" : text;
                 }
                 return "begin\n" + statement_string(field_node(n.u1), 1, depth + 1) +
-                       "rescue\n" + statement_string(is_node_type(res, NT::RESBODY) ? field_node(res.ptr->u3) : PortableNodeRef::null(), 1, depth + 1) + "end";
+                       "rescue\n" + statement_string(is_node_type(res, NT::RESBODY) ? field_node(res.ptr->u2) : PortableNodeRef::null(), 1, depth + 1) + "end";
             }
             case NT::ITER: {
                 const PortableNodeRef iter = field_node(n.u3);
@@ -741,16 +946,26 @@ private:
                     o << "}";
                     return o.str();
                 }
+                // Modern NODE_ITER: u3 = the iterated call, u2 = a block SCOPE
+                // (its own local table + ARGS carry the block parameters).
                 const std::string call = field_expr(n.u3, depth + 1);
-                const std::string vars = block_vars(field_node(n.u1), depth + 1);
+                PortableNodeRef blk = field_node(n.u2);
                 o << call << " do";
-                if (!vars.empty()) o << " |" << vars << "|";
-                o << "\n";
-                o << statement_string(field_node(n.u2), 1, depth + 1);
+                if (is_node_type(blk, NT::SCOPE)) {
+                    const std::string vars = join(method_params(*blk.ptr), ", ");
+                    if (!vars.empty()) o << " |" << vars << "|";
+                    o << "\n" << scope_body_string(*blk.ptr, 1, depth + 1);
+                } else {
+                    o << "\n" << statement_string(blk, 1, depth + 1);
+                }
                 o << "end";
                 return o.str();
             }
             default:
+                if (std::getenv("RG_DROP")) {
+                    std::fprintf(stderr, "[DROP-EXPR] line=%u type=%u -> nil\n",
+                                 n.source_line, n.node_type);
+                }
                 return "nil";
         }
     }
@@ -772,6 +987,12 @@ private:
         return o.str();
     }
 
+    std::string scope_body_string(const PortableNode& scope, std::size_t level, std::size_t depth) {
+        std::ostringstream o;
+        emit_scope_body(o, scope, level, depth, false);
+        return o.str();
+    }
+
     void emit_node_list(std::ostringstream& o,
                         const std::vector<PortableNodeRef>& items,
                         std::size_t level,
@@ -786,45 +1007,76 @@ private:
                          std::size_t depth,
                          bool skip_args) {
         check_depth(depth);
-        PortableNodeRef body = field_node(scope.u3);
+        // Modern (Ruby 3.x) NODE_SCOPE layout: u1 = local table, u2 = body,
+        // u3 = the ARGS node (empty for class/module bodies). The 1.8 codegen
+        // read the body from u3 and expected ARGS to be the first body item.
+        (void)skip_args;
+        PortableNodeRef body = field_node(scope.u2);
         auto items = block_items(body);
-        std::size_t start = 0;
-        if (skip_args && !items.empty() && is_node_type(items[0], NT::ARGS)) ++start;
-        if (skip_args && start < items.size() && is_node_type(items[start], NT::BLOCK_ARG)) ++start;
-        emit_node_list(o, items, level, depth + 1, start);
+        emit_node_list(o, items, level, depth + 1, 0);
     }
 
-    std::vector<std::string> method_params(const PortableNode& scope) {
+    std::vector<std::string> method_params(const PortableNode& scope, std::size_t depth = 0) {
         std::vector<std::string> params;
-        auto items = block_items(field_node(scope.u3));
-        if (items.empty() || !is_node_type(items[0], NT::ARGS)) return params;
-        const PortableNode& args = *items[0].ptr;
 
         std::vector<std::string> locals;
         if (scope.u1.kind == PortableNodeFieldKind::local_table) {
             for (const auto& id : scope.u1.local_table.user_ids) locals.push_back(id_name(id));
         }
 
-        std::size_t required = 0;
-        if (args.u3.kind == PortableNodeFieldKind::raw_long) required = args.u3.raw_long;
-        for (std::size_t i = 0; i < required; ++i) {
-            params.push_back(i < locals.size() ? locals[i] : ("arg" + std::to_string(i + 1)));
-        }
+        // The ARGS node (serialized type 68 / 0x44) is stored in scope.u3 using
+        // the special custom layout, not the generic u1/u2/u3 fields (recovered
+        // empirically by dumping the node — see git history):
+        //   special_word_a       = number of leading REQUIRED args
+        //   special_nodes[4]      = head of the OPT_ARG chain (node_type 70),
+        //                           each: u2 = LASGN(name, default_expr),
+        //                                 u3 = next OPT_ARG (or null)
+        //   special_ids[1]        = rest ("*args") name, empty when none
+        // Required names come from the leading local-table entries; optional
+        // names/defaults come from the OPT_ARG chain (NOT from the local table,
+        // whose tail also holds ordinary body locals). Dropping the optionals
+        // was a real bug: `def set_default(key)` with body `self[key, default]`
+        // — the `default = ...` optional parameter vanished.
+        PortableNodeRef argsref = field_node(scope.u3);
+        if (!argsref.is_node() || !argsref.ptr->special) return params;
+        const PortableNode& args = *argsref.ptr;
 
-        auto opt_items = block_items(field_node(args.u1));
-        for (const auto& r : opt_items) {
-            if (r.is_node() && (is_node_type(r, NT::LASGN) || is_node_type(r, NT::DASGN) || is_node_type(r, NT::DASGN_CURR))) {
-                params.push_back(field_id(r.ptr->u1) + " = " + field_expr(r.ptr->u2, 0));
+        std::size_t required = args.special_word_a;
+        std::size_t li = 0;
+        for (; li < required && li < locals.size(); ++li) params.push_back(locals[li]);
+
+        // Optional arguments with their default-value expressions.
+        if (args.special_nodes.size() >= 5) {
+            PortableNodeRef opt = args.special_nodes[4];
+            while (opt.is_node()) {
+                const PortableNode& on = *opt.ptr;
+                PortableNodeRef asgn = field_node(on.u2);
+                if (asgn.is_node()) {
+                    const std::string name = field_id(asgn.ptr->u1);
+                    const std::string def = field_expr(asgn.ptr->u2, depth + 1);
+                    params.push_back(name + " = " + def);
+                }
+                opt = field_node(on.u3);
             }
         }
 
-        PortableNodeRef rest = field_node(args.u2);
-        if (rest.is_node() && (is_node_type(rest, NT::LASGN) || is_node_type(rest, NT::DASGN) || is_node_type(rest, NT::DASGN_CURR))) {
-            params.push_back("*" + field_id(rest.ptr->u1));
+        std::string rest;
+        if (args.special_ids.size() >= 2 &&
+            args.special_ids[1].form == DecodedId::Form::interned_name &&
+            !args.special_ids[1].name.empty()) {
+            rest = args.special_ids[1].name;
         }
+        if (!rest.empty()) params.push_back("*" + rest);
 
-        if (items.size() > 1 && is_node_type(items[1], NT::BLOCK_ARG)) {
-            params.push_back("&" + field_id(items[1].ptr->u1));
+        // special_ids[2] = the block argument name (&block) when present, empty
+        // (raw numeric placeholder) otherwise. Dropping it was a real bug:
+        // `def extension_license(license_key = nil)` used `block`/`&block` in its
+        // body -> NameError at runtime, silently killing the licensing flow (the
+        // command appears to "do nothing"). Correct: `(license_key = nil, &block)`.
+        if (args.special_ids.size() >= 3 &&
+            args.special_ids[2].form == DecodedId::Form::interned_name &&
+            !args.special_ids[2].name.empty()) {
+            params.push_back("&" + args.special_ids[2].name);
         }
         return params;
     }
@@ -834,7 +1086,7 @@ private:
         emit_statement(o, field_node(n.u2), level + 1, depth + 1);
         PortableNodeRef e = field_node(n.u3);
         if (!e.is_null()) {
-            if (options_.prefer_elsif && is_node_type(e, NT::IF)) {
+            if (options_.prefer_elsif && is_node_type(e, NT::IF) && e.ptr->node_type == 2u) {
                 emit_elsif_chain(o, *e.ptr, level, depth + 1);
             } else {
                 o << indent(level) << "else\n";
@@ -847,8 +1099,26 @@ private:
         const PortableNodeRef t = field_node(n.u2);
         const PortableNodeRef e = field_node(n.u3);
 
-        // NEW_UNLESS(c,t,0) becomes NODE_IF(c,0,t), so this shape can be
-        // recovered without guessing. Cases with both branches remain ambiguous.
+        // Serialized node_type 3 == `unless` (distinct from type 2 == `if`).
+        // RubyEncoder keeps `unless` as its own node with the body in u2 (the
+        // branch taken when the condition is FALSE) and an optional else in u3.
+        // Mapping both 2 and 3 to NT::IF and emitting `if` INVERTED every
+        // `unless`/`return unless`/`next unless` in the whole plugin — e.g.
+        // `active_overlay` became `if model.is_a?(Model); return` (always nil),
+        // silently killing the overlay / dimension display.
+        if (n.node_type == 3u) {
+            o << indent(level) << "unless " << field_expr(n.u1, depth + 1) << "\n";
+            emit_statement(o, t, level + 1, depth + 1);
+            if (!e.is_null()) {
+                o << indent(level) << "else\n";
+                emit_statement(o, e, level + 1, depth + 1);
+            }
+            o << indent(level) << "end\n";
+            return;
+        }
+
+        // A type-2 `if` with an empty then-branch and a present else is written
+        // more naturally as `unless` (equivalent, and how the source likely read).
         if (options_.prefer_unless_when_unambiguous && t.is_null() && !e.is_null()) {
             o << indent(level) << "unless " << field_expr(n.u1, depth + 1) << "\n";
             emit_statement(o, e, level + 1, depth + 1);
@@ -859,7 +1129,7 @@ private:
         o << indent(level) << "if " << field_expr(n.u1, depth + 1) << "\n";
         emit_statement(o, t, level + 1, depth + 1);
         if (!e.is_null()) {
-            if (options_.prefer_elsif && is_node_type(e, NT::IF)) {
+            if (options_.prefer_elsif && is_node_type(e, NT::IF) && e.ptr->node_type == 2u) {
                 emit_elsif_chain(o, *e.ptr, level, depth + 1);
             } else {
                 o << indent(level) << "else\n";
@@ -900,7 +1170,7 @@ private:
         }
 
         const PortableNode& n = *ref.ptr;
-        const auto type = static_cast<NT>(n.node_type);
+        const auto type = map_nt(n.node_type);
         if (options_.emit_line_comments && n.source_line) {
             o << indent(level) << "# line " << n.source_line;
             if (!n.source_file.empty()) o << " (" << n.source_file << ")";
@@ -918,6 +1188,8 @@ private:
                 emit_statement(o, field_node(n.u3), level, depth + 1);
                 return;
             case NT::BEGIN_NODE:
+                // Empty type-18 body prologue -> emit nothing (see expr()).
+                if (field_node(n.u2).is_null()) return;
                 o << indent(level) << "begin\n";
                 emit_statement(o, field_node(n.u2), level + 1, depth + 1);
                 o << indent(level) << "end\n";
@@ -985,17 +1257,32 @@ private:
                 return;
             case NT::RETURN_NODE:
                 o << indent(level) << "return";
-                if (n.u1.kind != PortableNodeFieldKind::none) o << " " << field_expr(n.u1, depth + 1);
+                if (n.u1.kind == PortableNodeFieldKind::node) {
+                    PortableNodeRef v = field_node(n.u1);
+                    if (!v.is_null()) o << " " << expr(v, depth + 1);
+                } else if (n.u1.kind != PortableNodeFieldKind::none) {
+                    o << " " << field_expr(n.u1, depth + 1);
+                }
                 o << "\n";
                 return;
             case NT::BREAK:
                 o << indent(level) << "break";
-                if (n.u1.kind != PortableNodeFieldKind::none) o << " " << field_expr(n.u1, depth + 1);
+                if (n.u1.kind == PortableNodeFieldKind::node) {
+                    PortableNodeRef v = field_node(n.u1);
+                    if (!v.is_null()) o << " " << expr(v, depth + 1);
+                } else if (n.u1.kind != PortableNodeFieldKind::none) {
+                    o << " " << field_expr(n.u1, depth + 1);
+                }
                 o << "\n";
                 return;
             case NT::NEXT:
                 o << indent(level) << "next";
-                if (n.u1.kind != PortableNodeFieldKind::none) o << " " << field_expr(n.u1, depth + 1);
+                if (n.u1.kind == PortableNodeFieldKind::node) {
+                    PortableNodeRef v = field_node(n.u1);
+                    if (!v.is_null()) o << " " << expr(v, depth + 1);
+                } else if (n.u1.kind != PortableNodeFieldKind::none) {
+                    o << " " << field_expr(n.u1, depth + 1);
+                }
                 o << "\n";
                 return;
             case NT::REDO:
@@ -1037,7 +1324,8 @@ private:
                 o << indent(level) << "def " << name;
                 if (is_node_type(scope_ref, NT::SCOPE)) {
                     auto params = method_params(*scope_ref.ptr);
-                    o << "(" << join(params, ", ") << ")\n";
+                    if (params.empty()) o << "\n";
+                    else o << "(" << join(params, ", ") << ")\n";
                     emit_scope_body(o, *scope_ref.ptr, level + 1, depth + 1, true);
                 } else {
                     o << "\n";
@@ -1053,7 +1341,8 @@ private:
                 o << indent(level) << "def " << recv << "." << name;
                 if (is_node_type(scope_ref, NT::SCOPE)) {
                     auto params = method_params(*scope_ref.ptr);
-                    o << "(" << join(params, ", ") << ")\n";
+                    if (params.empty()) o << "\n";
+                    else o << "(" << join(params, ", ") << ")\n";
                     emit_scope_body(o, *scope_ref.ptr, level + 1, depth + 1, true);
                 } else {
                     o << "\n";
@@ -1103,23 +1392,23 @@ private:
                     return;
                 }
                 o << indent(level) << field_expr(n.u3, depth + 1) << " do";
-                const std::string vars = block_vars(field_node(n.u1), depth + 1);
-                if (!vars.empty()) o << " |" << vars << "|";
-                o << "\n";
-                emit_statement(o, field_node(n.u2), level + 1, depth + 1);
+                PortableNodeRef blk = field_node(n.u2);
+                if (is_node_type(blk, NT::SCOPE)) {
+                    const std::string vars = join(method_params(*blk.ptr), ", ");
+                    if (!vars.empty()) o << " |" << vars << "|";
+                    o << "\n";
+                    emit_scope_body(o, *blk.ptr, level + 1, depth + 1, false);
+                } else {
+                    o << "\n";
+                    emit_statement(o, blk, level + 1, depth + 1);
+                }
                 o << indent(level) << "end\n";
                 return;
             }
             case NT::RESCUE: {
-                PortableNodeRef modifier_res = field_node(n.u2);
-                if (options_.prefer_rescue_modifier && n.u3.kind == PortableNodeFieldKind::none &&
-                    is_node_type(modifier_res, NT::RESBODY) && modifier_res.ptr->u1.kind == PortableNodeFieldKind::none &&
-                    modifier_res.ptr->u2.kind == PortableNodeFieldKind::none &&
-                    modifier_res.ptr->u3.kind == PortableNodeFieldKind::node) {
-                    o << indent(level) << field_expr(n.u1, depth + 1) << " rescue "
-                      << field_expr(modifier_res.ptr->u3, depth + 1) << "\n";
-                    return;
-                }
+                // Modern NODE_RESCUE: u1 = begin body, u2 = first RESBODY, u3 = else.
+                // Modern NODE_RESBODY: u1 = next RESBODY, u2 = handler body,
+                // u3 = exception-class list.
                 o << indent(level) << "begin\n";
                 emit_statement(o, field_node(n.u1), level + 1, depth + 1);
                 PortableNodeRef res = field_node(n.u2);
@@ -1127,13 +1416,15 @@ private:
                 while (is_node_type(res, NT::RESBODY) && rescue_guard++ < options_.max_depth * 8u) {
                     const PortableNode& r = *res.ptr;
                     o << indent(level) << "rescue";
-                    PortableNodeRef exc = field_node(r.u2);
-                    if (!exc.is_null()) o << " " << args_expr(exc, depth + 1);
+                    PortableNodeRef exc = field_node(r.u3);
+                    if (!exc.is_null()) {
+                        const std::string ex = args_expr(exc, depth + 1);
+                        if (!ex.empty() && ex != "nil") o << " " << ex;
+                    }
 
-                    PortableNodeRef body = field_node(r.u3);
+                    PortableNodeRef body = field_node(r.u2);
                     std::string capture;
-                    PortableNodeRef ignored;
-                    const bool has_capture = exception_capture(body, capture, ignored);
+                    const bool has_capture = rescue_capture(body, capture);
                     if (has_capture) o << " => " << capture;
                     o << "\n";
 
@@ -1168,7 +1459,9 @@ private:
                 if (e != "nil" || type == NT::NIL_NODE) {
                     o << indent(level) << e << "\n";
                 } else if (options_.emit_unknown_comments) {
-                    o << indent(level) << "# unsupported NODE_" << ruby18_node_type_name(n.node_type)
+                    // Report the RAW modern serialized node_type (map_nt has no
+                    // entry for it yet); the 1.8 name table would mislabel it.
+                    o << indent(level) << "# unsupported node_type=" << (unsigned)n.node_type
                       << " descriptor=0x" << std::hex << n.descriptor_raw << std::dec << "\n";
                 }
                 return;
